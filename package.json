@@ -61,7 +61,9 @@
       "CHARGE_KW",
       "OUTSIDE_TEMP",
       "QUICK_ACTION",
-      "VOICE_TEXT"
+      "VOICE_TEXT",
+      "TOP_BTN",
+      "BOT_BTN"
     ],
     "resources": {
       "media": [

@@ -41,6 +41,25 @@ typedef enum {
   CMD_VOICE         = 24,
 } TeslaCommand;
 
+// Customizable top/bottom side-button actions (sent phone->watch as TOP_BTN / BOT_BTN).
+// Keep values in sync with SIDE_BTN_OPTIONS in src/pkjs/index.js.
+typedef enum {
+  BTN_LOCK         = 0,  // default TOP
+  BTN_CLIMATE      = 1,  // default BOTTOM
+  BTN_TRUNK        = 2,
+  BTN_FRUNK        = 3,
+  BTN_CHARGE_PORT  = 4,
+  BTN_SENTRY       = 5,
+  BTN_DEFROST      = 6,
+  BTN_WINDOWS      = 7,
+  BTN_TEMP_STEPPER = 8,
+  BTN_FLASH        = 9,
+  BTN_HONK         = 10,
+  BTN_REFRESH      = 11,
+  BTN_VOICE        = 12,
+} ButtonAction;
+#define BTN_ACTION_MAX BTN_VOICE
+
 // Quick Launch instant action (sent phone->watch as QUICK_ACTION).
 typedef enum {
   QUICK_OPEN           = 0,
@@ -287,9 +306,21 @@ typedef enum {
   ICON_KIND_UNLOCKED,      // doors unlocked
   ICON_KIND_CLIMATE_ON,    // climate running
   ICON_KIND_CLIMATE_OFF,   // climate off
+  ICON_KIND_TRUNK,         // open trunk
+  ICON_KIND_FRUNK,         // open frunk
+  ICON_KIND_CHARGE,        // charge port
+  ICON_KIND_REFRESH,       // refresh state
+  ICON_KIND_NONE,          // no bitmap -> draw 3-char badge
 } IconKind;
 
 IconKind lock_toggle_icon(const VehicleState *s);     // ICON_KIND_LOCKED / _UNLOCKED
 IconKind climate_toggle_icon(const VehicleState *s);  // ICON_KIND_CLIMATE_ON / _OFF
+
+// Side-button customization helpers.
+ButtonAction clamp_button_action(int val, ButtonAction fallback);
+IconKind     button_action_icon(ButtonAction action, const VehicleState *s);
+const char  *button_action_badge(ButtonAction action, const VehicleState *s);
+int          button_action_cmd(ButtonAction action, const VehicleState *s);
+const char  *button_action_toast(ButtonAction action, const VehicleState *s);
 
 #endif // LOGIC_H

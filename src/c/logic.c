@@ -508,3 +508,71 @@ IconKind lock_toggle_icon(const VehicleState *s) {
 IconKind climate_toggle_icon(const VehicleState *s) {
   return s->climate_on ? ICON_KIND_CLIMATE_ON : ICON_KIND_CLIMATE_OFF;
 }
+
+ButtonAction clamp_button_action(int val, ButtonAction fallback) {
+  if (val >= 0 && val <= BTN_ACTION_MAX) return (ButtonAction)val;
+  return fallback;
+}
+
+IconKind button_action_icon(ButtonAction action, const VehicleState *s) {
+  switch (action) {
+    case BTN_LOCK:        return lock_toggle_icon(s);
+    case BTN_CLIMATE:     return climate_toggle_icon(s);
+    case BTN_TRUNK:       return ICON_KIND_TRUNK;
+    case BTN_FRUNK:       return ICON_KIND_FRUNK;
+    case BTN_CHARGE_PORT: return ICON_KIND_CHARGE;
+    case BTN_REFRESH:     return ICON_KIND_REFRESH;
+    default:              return ICON_KIND_NONE;
+  }
+}
+
+const char *button_action_badge(ButtonAction action, const VehicleState *s) {
+  switch (action) {
+    case BTN_SENTRY:       return (s->extra_flags & EXTRA_SENTRY_ON)   ? "SEN*" : "SEN";
+    case BTN_DEFROST:      return (s->extra_flags & EXTRA_DEFROST_ON)  ? "DEF*" : "DEF";
+    case BTN_WINDOWS:      return (s->extra_flags & EXTRA_WINDOW_OPEN) ? "CLS"  : "VNT";
+    case BTN_TEMP_STEPPER: return "TMP";
+    case BTN_FLASH:        return "FLS";
+    case BTN_HONK:         return "HNK";
+    case BTN_VOICE:        return "MIC";
+    default:               return NULL;
+  }
+}
+
+int button_action_cmd(ButtonAction action, const VehicleState *s) {
+  switch (action) {
+    case BTN_LOCK:        return lock_toggle_cmd(s);
+    case BTN_CLIMATE:     return climate_toggle_cmd(s);
+    case BTN_TRUNK:       return CMD_TRUNK;
+    case BTN_FRUNK:       return CMD_FRUNK;
+    case BTN_CHARGE_PORT: return CMD_CHARGE_PORT;
+    case BTN_SENTRY:      return sentry_toggle_cmd(s);
+    case BTN_DEFROST:     return defrost_toggle_cmd(s);
+    case BTN_WINDOWS:     return windows_toggle_cmd(s);
+    case BTN_FLASH:       return CMD_FLASH_LIGHTS;
+    case BTN_HONK:        return CMD_HONK_HORN;
+    case BTN_REFRESH:     return CMD_REFRESH;
+    case BTN_TEMP_STEPPER:
+    case BTN_VOICE:
+    default:              return -1;
+  }
+}
+
+const char *button_action_toast(ButtonAction action, const VehicleState *s) {
+  switch (action) {
+    case BTN_LOCK:        return s->locked ? "Unlocking…" : "Locking…";
+    case BTN_CLIMATE:     return s->climate_on ? "Climate off…" : "Climate on…";
+    case BTN_TRUNK:       return "Opening trunk…";
+    case BTN_FRUNK:       return "Opening frunk…";
+    case BTN_CHARGE_PORT: return "Charge port…";
+    case BTN_SENTRY:      return (s->extra_flags & EXTRA_SENTRY_ON)   ? "Sentry off…"      : "Sentry on…";
+    case BTN_DEFROST:     return (s->extra_flags & EXTRA_DEFROST_ON)  ? "Defrost off…"     : "Defrost on…";
+    case BTN_WINDOWS:     return (s->extra_flags & EXTRA_WINDOW_OPEN) ? "Closing windows…" : "Venting windows…";
+    case BTN_FLASH:       return "Flashing…";
+    case BTN_HONK:        return "Honking…";
+    case BTN_REFRESH:     return "Refreshing…";
+    case BTN_TEMP_STEPPER:
+    case BTN_VOICE:
+    default:              return "";
+  }
+}

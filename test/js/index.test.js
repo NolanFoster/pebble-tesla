@@ -33,7 +33,8 @@ describe('getConfig', function () {
     var m = load({});
     expect(m.getConfig()).toEqual({
       token: '', vin: '', useFahrenheit: false, useKm: false, showClock: true,
-      confirmFrunk: true, confirmUnlock: false, quickAction: 0, vehicles: [],
+      confirmFrunk: true, confirmUnlock: false, quickAction: 0,
+      topBtn: 0, botBtn: 1, vehicles: [],
       lastTarget: 21, lastLimit: 80
     });
   });
@@ -240,7 +241,7 @@ describe('refreshState', function () {
       INSIDE_TEMP: 21, TARGET_TEMP: 22, ONLINE: 1, AWAKE: 1, NAME: 'Bumblebee',
       CHARGING: -1, CHARGE_LIMIT: -1, CHARGE_TIME: -1, DIST_UNIT: 0, SHOW_CLOCK: 1,
       TEMP_UNIT: 0, SAFETY_FLAGS: 1, EXTRA_FLAGS: 0, CHARGE_KW: -1, OUTSIDE_TEMP: -999,
-      QUICK_ACTION: 0
+      QUICK_ACTION: 0, TOP_BTN: 0, BOT_BTN: 1
     }, expect.any(Function), expect.any(Function));
     expect(global.localStorage.getItem('last_target')).toBe('22'); // stored in °C
   });
@@ -918,5 +919,36 @@ describe('Phase 3: voice commands, quick launch, and rich glance', function () {
     expect(m.buildGlanceSubtitle({
       battery: 70, range: 200, locked: true, climateOn: false, extraFlags: 32
     })).toBe('70% · 200 mi · Window open · Locked');
+  });
+
+  test('custom side buttons persist falsy 0, clamp out-of-range, forward to watch, and render selects', function () {
+    var m = load(Object.assign({ top_btn: '2', bot_btn: '0' }, CONFIGURED));
+    expect(m.getConfig().topBtn).toBe(2);
+    expect(m.getConfig().botBtn).toBe(0);
+
+    var html = m.buildConfigHtml(m.getConfig());
+    expect(html).toContain('id="topbtn"');
+    expect(html).toContain('id="botbtn"');
+    expect(html).toContain('<option value="2" selected>Open Trunk</option>');
+    expect(html).toContain('<option value="0" selected>Lock / Unlock</option>');
+
+    m.refreshState();
+    ackStatus('awake');
+    global.XMLHttpRequest.last().respond(200, {
+      state: 'online',
+      charge_state: { battery_level: 75, battery_range: 210 },
+      climate_state: { inside_temp: 20, driver_temp_setting: 21 },
+      vehicle_state: { locked: true }
+    });
+    var dict = global.Pebble.sendAppMessage.mock.calls[0][0];
+    expect(dict.TOP_BTN).toBe(2);
+    expect(dict.BOT_BTN).toBe(0);
+
+    global.Pebble.emit('webviewclosed', { response: encodeURIComponent(JSON.stringify({ topBtn: 0, botBtn: 99 })) });
+    expect(global.localStorage.getItem('top_btn')).toBe('0');
+    expect(global.localStorage.getItem('bot_btn')).toBe('12');
+    expect(m.parseBtnSetting(-5, 1)).toBe(0);
+    expect(m.parseBtnSetting('', 1)).toBe(1);
+    expect(m.parseBtnSetting(null, 1)).toBe(1);
   });
 });

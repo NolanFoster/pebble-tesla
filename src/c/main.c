@@ -28,6 +28,8 @@
 #define KEY_OUTSIDE_TEMP MESSAGE_KEY_OUTSIDE_TEMP
 #define KEY_QUICK_ACTION MESSAGE_KEY_QUICK_ACTION
 #define KEY_VOICE_TEXT   MESSAGE_KEY_VOICE_TEXT
+#define KEY_TOP_BTN      MESSAGE_KEY_TOP_BTN
+#define KEY_BOT_BTN      MESSAGE_KEY_BOT_BTN
 
 // ---- Command codes (TeslaCommand enum) come from logic.h ----
 
@@ -50,6 +52,8 @@ static bool     s_use_f       = false;           // display temps in °F (else �
 static uint8_t  s_safety_flags = SAFETY_DEFAULT; // SAFETY_CONFIRM_* bitmask
 static uint8_t  s_extra_flags = 0;               // EXTRA_* bitmask
 static uint8_t  s_quick_action = QUICK_OPEN;     // QuickLaunchAction setting
+static uint8_t  s_top_btn = BTN_LOCK;            // ButtonAction for UP/top slot
+static uint8_t  s_bot_btn = BTN_CLIMATE;         // ButtonAction for DOWN/bottom slot
 static bool     s_show_clock  = true;            // show the current time atop the card
 static bool     s_connected   = true;            // phone (PebbleKit JS) reachable
 static time_t   s_last_updated = 0;              // epoch seconds of last state sync
@@ -65,6 +69,7 @@ static Layer          *s_action_bar;     // lock (up) / settings (select) / clim
 // Bitmaps + accent currently shown on the custom action bar; the update_proc
 // reads these. update_action_bar_icons()/apply_theme() set them then mark dirty.
 static GBitmap        *s_ab_up, *s_ab_select, *s_ab_down;
+static const char     *s_ab_up_badge = NULL, *s_ab_down_badge = NULL;
 static GColor          s_ab_accent;      // accent bg; set by apply_theme() before the first paint
 static GBitmap        *s_icon_locked, *s_icon_unlocked, *s_icon_settings;
 static GBitmap        *s_icon_climate_on, *s_icon_climate_off;
@@ -333,7 +338,7 @@ static VehicleState current_state(void) {
 // invalidates an old layout rather than reading it back wrong.
 // ---------------------------------------------------------------------------
 #define PERSIST_KEY_STATE   1
-#define PERSIST_VERSION      7   // bump when the struct layout changes
+#define PERSIST_VERSION      8   // bump when the struct layout changes
 
 typedef struct {
   int32_t version;
@@ -341,7 +346,7 @@ typedef struct {
   int32_t charging, charge_limit, charge_eta, charge_kw, outside_temp;
   int32_t updated_at;
   uint8_t locked, climate_on, online, dist_km, show_clock;
-  uint8_t use_f, safety_flags, extra_flags, quick_action;
+  uint8_t use_f, safety_flags, extra_flags, quick_action, top_btn, bot_btn;
   char    name[100];
 } PersistState;
 
@@ -357,7 +362,7 @@ static void save_state(void) {
     .locked = s_locked, .climate_on = s_climate_on, .online = s_online,
     .dist_km = s_dist_km, .show_clock = s_show_clock,
     .use_f = s_use_f, .safety_flags = s_safety_flags, .extra_flags = s_extra_flags,
-    .quick_action = s_quick_action,
+    .quick_action = s_quick_action, .top_btn = s_top_btn, .bot_btn = s_bot_btn,
   };
   strncpy(p.name, s_name, sizeof(p.name) - 1);
   p.name[sizeof(p.name) - 1] = '\0';
@@ -381,6 +386,8 @@ static bool load_state(void) {
   s_dist_km = p.dist_km; s_show_clock = p.show_clock;
   s_use_f = p.use_f; s_safety_flags = p.safety_flags; s_extra_flags = p.extra_flags;
   s_quick_action = (p.quick_action <= QUICK_DEFROST) ? p.quick_action : QUICK_OPEN;
+  s_top_btn = (uint8_t)clamp_button_action(p.top_btn, BTN_LOCK);
+  s_bot_btn = (uint8_t)clamp_button_action(p.bot_btn, BTN_CLIMATE);
   strncpy(s_name, p.name, sizeof(s_name) - 1);
   s_name[sizeof(s_name) - 1] = '\0';
   s_anim_pct = s_battery;   // snap the gauge to the cached level (no sweep-up)
@@ -732,9 +739,17 @@ static void ab_draw_icon(GContext *ctx, GRect b, GBitmap *icon, int16_t y) {
   graphics_draw_bitmap_in_rect(ctx, icon, GRect(x, y, r.size.w, r.size.h));
 }
 
+static void ab_draw_badge(GContext *ctx, GRect b, const char *badge, int16_t y) {
+  if (!badge) return;
+  graphics_context_set_text_color(ctx, PBL_IF_COLOR_ELSE(s_dark_fg ? GColorBlack : GColorWhite, GColorBlack));
+  graphics_draw_text(ctx, badge, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+    GRect(b.origin.x, y, b.size.w, 18),
+    GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+}
+
 // Custom action bar: fill with the accent color, then draw the up/select/down
-// glyphs ourselves so we control the column width and pin the up/down icons to
-// the screen edges (the stock ActionBarLayer allowed neither).
+// glyphs (or short text badges for actions without dedicated icons) ourselves
+// so we control column width and pin top/bottom slots to the screen edges.
 static void action_bar_update_proc(Layer *layer, GContext *ctx) {
   GRect b = layer_get_bounds(layer);
   graphics_context_set_fill_color(ctx, s_ab_accent);
@@ -743,7 +758,11 @@ static void action_bar_update_proc(Layer *layer, GContext *ctx) {
   // Honor the transparent PNG alpha so clear pixels show the accent fill.
   graphics_context_set_compositing_mode(ctx, PBL_IF_COLOR_ELSE(GCompOpSet, GCompOpAssign));
 
-  ab_draw_icon(ctx, b, s_ab_up, b.origin.y + AB_ICON_EDGE_PAD);
+  if (s_ab_up) {
+    ab_draw_icon(ctx, b, s_ab_up, b.origin.y + AB_ICON_EDGE_PAD);
+  } else {
+    ab_draw_badge(ctx, b, s_ab_up_badge, b.origin.y + AB_ICON_EDGE_PAD + 4);
+  }
   if (s_ab_select) {
     GRect r = gbitmap_get_bounds(s_ab_select);
     ab_draw_icon(ctx, b, s_ab_select, b.origin.y + (b.size.h - r.size.h) / 2);
@@ -752,6 +771,8 @@ static void action_bar_update_proc(Layer *layer, GContext *ctx) {
     GRect r = gbitmap_get_bounds(s_ab_down);
     ab_draw_icon(ctx, b, s_ab_down,
                  b.origin.y + b.size.h - r.size.h - AB_ICON_EDGE_PAD);
+  } else {
+    ab_draw_badge(ctx, b, s_ab_down_badge, b.origin.y + b.size.h - 20 - AB_ICON_EDGE_PAD);
   }
 }
 
@@ -772,16 +793,34 @@ static void trigger_climate_toggle(void) {
   show_toast(s_climate_on ? "Climate off…" : "Climate on…", 0, false, true);
 }
 
+static void trigger_button_action(ButtonAction act) {
+  if (act == BTN_LOCK) { trigger_lock_toggle(); return; }
+  if (act == BTN_CLIMATE) { trigger_climate_toggle(); return; }
+  if (act == BTN_FRUNK && cmd_requires_hold(CMD_FRUNK, s_safety_flags)) {
+    push_hold_window(CMD_FRUNK, "OPEN FRUNK", "No remote close", "Opening frunk…");
+    return;
+  }
+  if (act == BTN_DEFROST) { trigger_defrost_toggle(); return; }
+  if (act == BTN_TEMP_STEPPER) { push_temp_window(); return; }
+  if (act == BTN_VOICE) { start_voice_command(); return; }
+  VehicleState st = current_state();
+  int cmd = button_action_cmd(act, &st);
+  if (cmd >= 0) {
+    send_command((TeslaCommand)cmd, 0);
+    show_toast(button_action_toast(act, &st), 0, false, true);
+  }
+}
+
 static void ab_up_click(ClickRecognizerRef rec, void *ctx) {
   cancel_quick_action();
   haptic_tap();
-  trigger_lock_toggle();
+  trigger_button_action((ButtonAction)s_top_btn);
 }
 
 static void ab_down_click(ClickRecognizerRef rec, void *ctx) {
   cancel_quick_action();
   haptic_tap();
-  trigger_climate_toggle();
+  trigger_button_action((ButtonAction)s_bot_btn);
 }
 
 static void ab_down_long_click(ClickRecognizerRef rec, void *ctx) {
@@ -814,25 +853,35 @@ static void action_bar_click_config(void *ctx) {
 #endif
 }
 
-// Refresh the up/down glyphs to mirror the current lock/climate state. On a
-// light accent (s_dark_fg) the black-glyph variants are used so the icons keep
-// contrast against the action bar.
+static GBitmap *bitmap_for_icon_kind(IconKind k, bool dark) {
+  switch (k) {
+    case ICON_KIND_LOCKED:      return dark ? s_icon_locked_d      : s_icon_locked;
+    case ICON_KIND_UNLOCKED:    return dark ? s_icon_unlocked_d    : s_icon_unlocked;
+    case ICON_KIND_CLIMATE_ON:  return dark ? s_icon_climate_on_d  : s_icon_climate_on;
+    case ICON_KIND_CLIMATE_OFF: return dark ? s_icon_climate_off_d : s_icon_climate_off;
+    case ICON_KIND_TRUNK:       return dark ? s_icon_trunk_d       : s_icon_trunk;
+    case ICON_KIND_FRUNK:       return dark ? s_icon_frunk_d       : s_icon_frunk;
+    case ICON_KIND_CHARGE:      return dark ? s_icon_charge_d      : s_icon_charge;
+    case ICON_KIND_REFRESH:     return dark ? s_icon_refresh_d     : s_icon_refresh;
+    case ICON_KIND_NONE:
+    default:                    return NULL;
+  }
+}
+
+// Refresh the up/down glyphs (or short badges) to match the configured side
+// buttons and current vehicle state. On a light accent (s_dark_fg) the
+// black-glyph variants are used so the icons keep contrast against the bar.
 static void update_action_bar_icons(void) {
   if (!s_action_bar) return;
   VehicleState st = current_state();
   bool dark = PBL_IF_COLOR_ELSE(s_dark_fg, false);
-  GBitmap *i_locked     = dark ? s_icon_locked_d     : s_icon_locked;
-  GBitmap *i_unlocked   = dark ? s_icon_unlocked_d   : s_icon_unlocked;
-  GBitmap *i_settings   = dark ? s_icon_settings_d   : s_icon_settings;
-  GBitmap *i_climate_on = dark ? s_icon_climate_on_d : s_icon_climate_on;
-  GBitmap *i_climate_off= dark ? s_icon_climate_off_d: s_icon_climate_off;
-  GBitmap *up = (lock_toggle_icon(&st) == ICON_KIND_LOCKED) ? i_locked
-                                                            : i_unlocked;
-  GBitmap *down = (climate_toggle_icon(&st) == ICON_KIND_CLIMATE_ON) ? i_climate_on
-                                                                     : i_climate_off;
-  s_ab_up     = up;
-  s_ab_select = i_settings;
-  s_ab_down   = down;
+  ButtonAction top_act = (ButtonAction)s_top_btn;
+  ButtonAction bot_act = (ButtonAction)s_bot_btn;
+  s_ab_up         = bitmap_for_icon_kind(button_action_icon(top_act, &st), dark);
+  s_ab_up_badge   = button_action_badge(top_act, &st);
+  s_ab_select     = dark ? s_icon_settings_d : s_icon_settings;
+  s_ab_down       = bitmap_for_icon_kind(button_action_icon(bot_act, &st), dark);
+  s_ab_down_badge = button_action_badge(bot_act, &st);
   layer_mark_dirty(s_action_bar);
 }
 
@@ -1663,10 +1712,14 @@ static void touch_handler(const TouchEvent *event, void *context) {
                                      PBL_IF_ROUND_ELSE(true, false));
     switch (z) {
       case TOUCH_LOCK_ROW:
-      case TOUCH_ACTION_UP:
         cancel_quick_action();
         haptic_tap();
         trigger_lock_toggle();
+        break;
+      case TOUCH_ACTION_UP:
+        cancel_quick_action();
+        haptic_tap();
+        trigger_button_action((ButtonAction)s_top_btn);
         break;
       case TOUCH_ACTION_SELECT:
         cancel_quick_action();
@@ -1676,7 +1729,7 @@ static void touch_handler(const TouchEvent *event, void *context) {
       case TOUCH_ACTION_DOWN:
         cancel_quick_action();
         haptic_tap();
-        trigger_climate_toggle();
+        trigger_button_action((ButtonAction)s_bot_btn);
         break;
       case TOUCH_CLIMATE_ROW:
         cancel_quick_action();
@@ -1777,6 +1830,14 @@ static void inbox_received(DictionaryIterator *it, void *ctx) {
   if ((t = dict_find(it, KEY_QUICK_ACTION))) {
     int v = t->value->int32;
     if (v >= QUICK_OPEN && v <= QUICK_DEFROST) { s_quick_action = (uint8_t)v; got_state = true; }
+  }
+  if ((t = dict_find(it, KEY_TOP_BTN))) {
+    s_top_btn = (uint8_t)clamp_button_action(t->value->int32, BTN_LOCK);
+    got_state = true;
+  }
+  if ((t = dict_find(it, KEY_BOT_BTN))) {
+    s_bot_btn = (uint8_t)clamp_button_action(t->value->int32, BTN_CLIMATE);
+    got_state = true;
   }
   if ((t = dict_find(it, KEY_SHOW_CLOCK))) {
     bool v = t->value->int32 != 0;
