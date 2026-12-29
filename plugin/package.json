@@ -1,0 +1,30 @@
+{
+  "manifestVersion": 2,
+  "name": "tesla-control-plugin",
+  "version": "1.0.0",
+  "description": "Tesla Control companion plugin exposing Tessie vehicle data and quick actions as PebbleOS Manifest v2 watchface complications.",
+  "author": "Nolan Foster <nolanfoster@gmail.com>",
+  "private": true,
+  "pebble": {
+    "displayName": "Tesla Complications",
+    "uuid": "b2c3d4e5-f6a7-4b6c-9d8e-1f2a3b4c5d6e",
+    "sdkVersion": "3",
+    "plugin": {
+      "entry": "src/plugin/index.js",
+      "sources": [
+        { "id": "battery", "label": "Battery %", "type": "string" },
+        { "id": "range", "label": "Range", "type": "string" },
+        { "id": "lock_status", "label": "Lock Status", "type": "string" },
+        { "id": "climate_status", "label": "Climate", "type": "string" },
+        { "id": "charge_status", "label": "Charging", "type": "string" }
+      ],
+      "actions": [
+        { "id": "lock", "label": "Lock Doors" },
+        { "id": "unlock", "label": "Unlock Doors" },
+        { "id": "start_climate", "label": "Start Climate" },
+        { "id": "stop_climate", "label": "Stop Climate" },
+        { "id": "refresh", "label": "Refresh State" }
+      ]
+    }
+  }
+}

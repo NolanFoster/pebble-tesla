@@ -59,6 +59,7 @@ int controls_section_rows(const VehicleState *s, int section, ControlsRow *rows,
       if (n < max) rows[n++] = CTRL_ROW_LIMIT_DOWN;
       break;
     case 3: // Find & Utility
+      if (n < max) rows[n++] = CTRL_ROW_VOICE;
       if (n < max) rows[n++] = CTRL_ROW_FLASH;
       if (n < max) rows[n++] = CTRL_ROW_HONK;
       if (n < max) rows[n++] = CTRL_ROW_REFRESH;
@@ -85,6 +86,7 @@ const char *controls_row_label(ControlsRow row) {
     case CTRL_ROW_WINDOWS:     return "Vent Windows";   // dynamic; see windows_toggle_label
     case CTRL_ROW_FLASH:       return "Flash Lights";
     case CTRL_ROW_HONK:        return "Honk Horn";
+    case CTRL_ROW_VOICE:       return "Voice Command";
   }
   return "";
 }
@@ -107,8 +109,49 @@ int controls_row_cmd(ControlsRow row) {
     case CTRL_ROW_WINDOWS:     return CMD_VENT_WINDOWS; // dynamic; see windows_toggle_cmd
     case CTRL_ROW_FLASH:       return CMD_FLASH_LIGHTS;
     case CTRL_ROW_HONK:        return CMD_HONK_HORN;
+    case CTRL_ROW_VOICE:       return CMD_VOICE;
   }
   return CMD_REFRESH;
+}
+
+TouchZone hit_test_main_card(int x, int y, int w, int h, int ab_w,
+                             bool show_clock, bool is_round) {
+  if (x < 0 || y < 0 || x >= w || y >= h || w <= ab_w || h <= 0)
+    return TOUCH_NONE;
+
+  if (x >= w - ab_w) {
+    if (y < h / 3)           return TOUCH_ACTION_UP;
+    if (y < (2 * h) / 3)     return TOUCH_ACTION_SELECT;
+    return TOUCH_ACTION_DOWN;
+  }
+
+  int y0 = is_round ? 20 : 6;
+  int bot = is_round ? 20 : 4;
+  int avail = h - bot;
+  int name_slot = 28;
+  int range_slot = 18;
+  int clock_slot = show_clock ? 20 : 0;
+  int orn_slot = is_round ? 0 : (show_clock ? 0 : 8);
+  int rows_reserve = is_round ? 34 : 56;
+  int n_rows = is_round ? 2 : 3;
+  int content_w = is_round ? (w - ab_w - 4 - (w >= 240 ? 18 : 10))
+                           : (w - ab_w - 12);
+  int diam = avail - y0 - clock_slot - name_slot - range_slot - orn_slot - rows_reserve;
+  int dmax = is_round ? 96 : 110;
+  if (diam > content_w - 8) diam = content_w - 8;
+  if (diam > dmax) diam = dmax;
+  if (diam < 54) diam = 54;
+
+  int gauge_top = y0 + clock_slot + name_slot;
+  int rows_top = gauge_top + diam + 2 + range_slot + orn_slot;
+  int pitch = (avail - rows_top) / n_rows;
+
+  if (y >= gauge_top && y < rows_top) return TOUCH_GAUGE;
+  if (pitch > 0) {
+    if (y >= rows_top && y < rows_top + pitch) return TOUCH_LOCK_ROW;
+    if (y >= rows_top + pitch && y < rows_top + 2 * pitch) return TOUCH_CLIMATE_ROW;
+  }
+  return TOUCH_NONE;
 }
 
 int clamp_display_temp(int temp, bool use_f) {

@@ -33,7 +33,7 @@ describe('getConfig', function () {
     var m = load({});
     expect(m.getConfig()).toEqual({
       token: '', vin: '', useFahrenheit: false, useKm: false, showClock: true,
-      confirmFrunk: true, confirmUnlock: false, vehicles: [],
+      confirmFrunk: true, confirmUnlock: false, quickAction: 0, vehicles: [],
       lastTarget: 21, lastLimit: 80
     });
   });
@@ -239,7 +239,8 @@ describe('refreshState', function () {
       BATTERY: 84, RANGE: 240, LOCKED: 1, CLIMATE_ON: 1,
       INSIDE_TEMP: 21, TARGET_TEMP: 22, ONLINE: 1, AWAKE: 1, NAME: 'Bumblebee',
       CHARGING: -1, CHARGE_LIMIT: -1, CHARGE_TIME: -1, DIST_UNIT: 0, SHOW_CLOCK: 1,
-      TEMP_UNIT: 0, SAFETY_FLAGS: 1, EXTRA_FLAGS: 0, CHARGE_KW: -1, OUTSIDE_TEMP: -999
+      TEMP_UNIT: 0, SAFETY_FLAGS: 1, EXTRA_FLAGS: 0, CHARGE_KW: -1, OUTSIDE_TEMP: -999,
+      QUICK_ACTION: 0
     }, expect.any(Function), expect.any(Function));
     expect(global.localStorage.getItem('last_target')).toBe('22'); // stored in °C
   });
@@ -807,5 +808,115 @@ describe('setExactTemperature and Phase 2 commands', function () {
       ackStatus('awake');
       expect(global.XMLHttpRequest.last().url).toContain(c[1]);
     });
+  });
+});
+
+describe('Phase 3: voice commands, quick launch, and rich glance', function () {
+  test('parseVoiceCommand handles lock, unlock, and safety guards', function () {
+    var m = load(CONFIGURED);
+    expect(m.parseVoiceCommand('lock the car', { confirmFrunk: true })).toEqual({ cmd: m.CMD.LOCK });
+    expect(m.parseVoiceCommand('unlock doors', { confirmUnlock: false })).toEqual({ cmd: m.CMD.UNLOCK });
+    expect(m.parseVoiceCommand('unlock doors', { confirmUnlock: true })).toEqual({ error: 'Confirm Unlock on watch' });
+    expect(m.parseVoiceCommand('open the frunk', { confirmFrunk: true })).toEqual({ error: 'Confirm Frunk on watch' });
+    expect(m.parseVoiceCommand('open the front trunk', {})).toEqual({ error: 'Confirm Frunk on watch' });
+    expect(m.parseVoiceCommand('open the frunk', { confirmFrunk: false })).toEqual({ cmd: m.CMD.FRUNK });
+    expect(m.parseVoiceCommand('open trunk', { confirmFrunk: true })).toEqual({ cmd: m.CMD.TRUNK });
+  });
+
+  test('parseVoiceCommand handles climate, defrost, sentry, windows, charging, and utility', function () {
+    var m = load(CONFIGURED);
+    expect(m.parseVoiceCommand('start defrost', {})).toEqual({ cmd: m.CMD.DEFROST_ON });
+    expect(m.parseVoiceCommand('turn defrost off', {})).toEqual({ cmd: m.CMD.DEFROST_OFF });
+    expect(m.parseVoiceCommand('enable sentry', {})).toEqual({ cmd: m.CMD.SENTRY_ON });
+    expect(m.parseVoiceCommand('disable sentry', {})).toEqual({ cmd: m.CMD.SENTRY_OFF });
+    expect(m.parseVoiceCommand('turn on climate', {})).toEqual({ cmd: m.CMD.CLIMATE_ON });
+    expect(m.parseVoiceCommand('turn off ac', {})).toEqual({ cmd: m.CMD.CLIMATE_OFF });
+    expect(m.parseVoiceCommand('vent windows', {})).toEqual({ cmd: m.CMD.VENT_WINDOWS });
+    expect(m.parseVoiceCommand('close windows', {})).toEqual({ cmd: m.CMD.CLOSE_WINDOWS });
+    expect(m.parseVoiceCommand('open charge port', {})).toEqual({ cmd: m.CMD.CHARGE_PORT });
+    expect(m.parseVoiceCommand('start charging', {})).toEqual({ cmd: m.CMD.CHARGE_START });
+    expect(m.parseVoiceCommand('stop charging', {})).toEqual({ cmd: m.CMD.CHARGE_STOP });
+    expect(m.parseVoiceCommand('flash lights', {})).toEqual({ cmd: m.CMD.FLASH_LIGHTS });
+    expect(m.parseVoiceCommand('honk the horn', {})).toEqual({ cmd: m.CMD.HONK_HORN });
+    expect(m.parseVoiceCommand('wake car', {})).toEqual({ cmd: m.CMD.WAKE });
+    expect(m.parseVoiceCommand('refresh status', {})).toEqual({ cmd: m.CMD.REFRESH });
+  });
+
+  test('parseVoiceCommand parses exact temperatures and converts units safely', function () {
+    var m = load(CONFIGURED);
+    expect(m.parseVoiceCommand('cool to 68', { useFahrenheit: true })).toEqual({ cmd: m.CMD.SET_TEMP, arg: 68 });
+    expect(m.parseVoiceCommand('set temp 21', { useFahrenheit: false })).toEqual({ cmd: m.CMD.SET_TEMP, arg: 21 });
+    expect(m.parseVoiceCommand('set 72 f', { useFahrenheit: false })).toEqual({ cmd: m.CMD.SET_TEMP, arg: 22 });
+    expect(m.parseVoiceCommand('set 22 c', { useFahrenheit: true })).toEqual({ cmd: m.CMD.SET_TEMP, arg: 72 });
+    expect(m.parseVoiceCommand('set temperature to 21.5 C', { useFahrenheit: false })).toEqual({ cmd: m.CMD.SET_TEMP, arg: 21.5 });
+    expect(m.parseVoiceCommand('set temperature to 21.5 celsius', { useFahrenheit: true })).toEqual({ cmd: m.CMD.SET_TEMP, arg: 71 });
+    expect(m.parseVoiceCommand('set temperature to 20 Fahrenheit', { useFahrenheit: false })).toEqual({ error: 'Invalid temperature' });
+    expect(m.parseVoiceCommand('set temperature to 72 degrees fahrenheit', { useFahrenheit: true })).toEqual({ cmd: m.CMD.SET_TEMP, arg: 72 });
+    expect(m.parseVoiceCommand('set temp 99', { useFahrenheit: true })).toEqual({ error: 'Invalid temperature' });
+    expect(m.parseVoiceCommand('set temp 40 f', { useFahrenheit: true })).toEqual({ error: 'Invalid temperature' });
+    expect(m.parseVoiceCommand('', {})).toEqual({ error: 'No voice command' });
+    expect(m.parseVoiceCommand('play music', {})).toEqual({ error: 'Unknown voice command' });
+  });
+
+  test('CMD.VOICE dispatches parsed commands and blocks guarded frunk', function () {
+    var m = load(CONFIGURED);
+    m.handleCommand(m.CMD.VOICE, null, 'lock the car');
+    ackStatus('awake');
+    expect(global.XMLHttpRequest.last().url).toContain('/command/lock');
+
+    global.Pebble.sendAppMessage.mockClear();
+    var reqsBefore = global.XMLHttpRequest.instances.length;
+    m.handleCommand(m.CMD.VOICE, null, 'open frunk');
+    expect(global.XMLHttpRequest.instances.length).toBe(reqsBefore);
+    expect(global.Pebble.sendAppMessage).toHaveBeenCalledWith(
+      { ERROR: 'Confirm Frunk on watch' }, expect.any(Function), expect.any(Function));
+  });
+
+  test('quickAction persists via webviewclosed, forwards in pushState, and renders in config HTML', function () {
+    var m = load(Object.assign({ quick_action: '3' }, CONFIGURED));
+    expect(m.getConfig().quickAction).toBe(3);
+
+    var html = m.buildConfigHtml(m.getConfig());
+    expect(html).toContain('id="quickaction"');
+    expect(html).toContain('<option value="3" selected>');
+
+    m.refreshState();
+    ackStatus('awake');
+    global.XMLHttpRequest.last().respond(200, {
+      state: 'online',
+      charge_state: { battery_level: 75, battery_range: 210 },
+      climate_state: { inside_temp: 20, driver_temp_setting: 21 },
+      vehicle_state: { locked: true }
+    });
+    expect(global.Pebble.sendAppMessage.mock.calls[0][0].QUICK_ACTION).toBe(3);
+
+    // Clamp out-of-range value on webviewclosed
+    global.Pebble.emit('webviewclosed', { response: encodeURIComponent(JSON.stringify({ quickAction: 9 })) });
+    expect(global.localStorage.getItem('quick_action')).toBe('4');
+  });
+
+  test('buildGlanceSubtitle surfaces charging kW, defrost, and open alerts', function () {
+    var m = load(CONFIGURED);
+    expect(m.buildGlanceSubtitle({
+      battery: 62, range: 178, locked: true, climateOn: true,
+      charging: 2, chargeKw: 11, extraFlags: 0
+    })).toBe('62% · 178 mi · Charging 11kW · Locked · Climate on');
+
+    expect(m.buildGlanceSubtitle({
+      battery: 70, range: 200, locked: false, climateOn: true,
+      charging: 0, extraFlags: 4 | 2
+    })).toBe('70% · 200 mi · Door open · Unlocked · Defrost');
+
+    expect(m.buildGlanceSubtitle({
+      battery: 70, range: 200, locked: true, climateOn: false, extraFlags: 8
+    })).toBe('70% · 200 mi · Frunk open · Locked');
+
+    expect(m.buildGlanceSubtitle({
+      battery: 70, range: 200, locked: true, climateOn: false, extraFlags: 16
+    })).toBe('70% · 200 mi · Trunk open · Locked');
+
+    expect(m.buildGlanceSubtitle({
+      battery: 70, range: 200, locked: true, climateOn: false, extraFlags: 32
+    })).toBe('70% · 200 mi · Window open · Locked');
   });
 });
