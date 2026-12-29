@@ -570,6 +570,76 @@ void test_hit_test_temp_and_tile_formatters(void) {
   TEST_ASSERT_EQUAL_STRING("Defrost", sub);
 }
 
+void test_button_action_helpers(void) {
+  TEST_ASSERT_EQUAL_INT(BTN_LOCK, clamp_button_action(-1, BTN_LOCK));
+  TEST_ASSERT_EQUAL_INT(BTN_CLIMATE, clamp_button_action(99, BTN_CLIMATE));
+  TEST_ASSERT_EQUAL_INT(BTN_VOICE, clamp_button_action(BTN_VOICE, BTN_LOCK));
+  TEST_ASSERT_EQUAL_INT(BTN_LOCK, clamp_button_action(0, BTN_CLIMATE));
+
+  VehicleState s = base();
+  s.locked = true;
+  s.climate_on = false;
+  s.extra_flags = 0;
+
+  // Bitmap icons vs badges
+  TEST_ASSERT_EQUAL_INT(ICON_KIND_LOCKED,      button_action_icon(BTN_LOCK, &s));
+  TEST_ASSERT_EQUAL_INT(ICON_KIND_CLIMATE_OFF, button_action_icon(BTN_CLIMATE, &s));
+  TEST_ASSERT_EQUAL_INT(ICON_KIND_TRUNK,       button_action_icon(BTN_TRUNK, &s));
+  TEST_ASSERT_EQUAL_INT(ICON_KIND_FRUNK,       button_action_icon(BTN_FRUNK, &s));
+  TEST_ASSERT_EQUAL_INT(ICON_KIND_CHARGE,      button_action_icon(BTN_CHARGE_PORT, &s));
+  TEST_ASSERT_EQUAL_INT(ICON_KIND_REFRESH,     button_action_icon(BTN_REFRESH, &s));
+  TEST_ASSERT_EQUAL_INT(ICON_KIND_NONE,        button_action_icon(BTN_SENTRY, &s));
+  TEST_ASSERT_NULL(button_action_badge(BTN_LOCK, &s));
+  TEST_ASSERT_NULL(button_action_badge(BTN_TRUNK, &s));
+
+  // State-aware badges & toasts
+  TEST_ASSERT_EQUAL_STRING("SEN", button_action_badge(BTN_SENTRY, &s));
+  TEST_ASSERT_EQUAL_STRING("DEF", button_action_badge(BTN_DEFROST, &s));
+  TEST_ASSERT_EQUAL_STRING("VNT", button_action_badge(BTN_WINDOWS, &s));
+  TEST_ASSERT_EQUAL_STRING("TMP", button_action_badge(BTN_TEMP_STEPPER, &s));
+  TEST_ASSERT_EQUAL_STRING("FLS", button_action_badge(BTN_FLASH, &s));
+  TEST_ASSERT_EQUAL_STRING("HNK", button_action_badge(BTN_HONK, &s));
+  TEST_ASSERT_EQUAL_STRING("MIC", button_action_badge(BTN_VOICE, &s));
+
+  TEST_ASSERT_EQUAL_INT(CMD_UNLOCK,       button_action_cmd(BTN_LOCK, &s));
+  TEST_ASSERT_EQUAL_INT(CMD_CLIMATE_ON,   button_action_cmd(BTN_CLIMATE, &s));
+  TEST_ASSERT_EQUAL_INT(CMD_TRUNK,        button_action_cmd(BTN_TRUNK, &s));
+  TEST_ASSERT_EQUAL_INT(CMD_FRUNK,        button_action_cmd(BTN_FRUNK, &s));
+  TEST_ASSERT_EQUAL_INT(CMD_CHARGE_PORT,  button_action_cmd(BTN_CHARGE_PORT, &s));
+  TEST_ASSERT_EQUAL_INT(CMD_SENTRY_ON,    button_action_cmd(BTN_SENTRY, &s));
+  TEST_ASSERT_EQUAL_INT(CMD_DEFROST_ON,   button_action_cmd(BTN_DEFROST, &s));
+  TEST_ASSERT_EQUAL_INT(CMD_VENT_WINDOWS, button_action_cmd(BTN_WINDOWS, &s));
+  TEST_ASSERT_EQUAL_INT(CMD_FLASH_LIGHTS, button_action_cmd(BTN_FLASH, &s));
+  TEST_ASSERT_EQUAL_INT(CMD_HONK_HORN,    button_action_cmd(BTN_HONK, &s));
+  TEST_ASSERT_EQUAL_INT(CMD_REFRESH,      button_action_cmd(BTN_REFRESH, &s));
+  TEST_ASSERT_EQUAL_INT(-1,               button_action_cmd(BTN_TEMP_STEPPER, &s));
+  TEST_ASSERT_EQUAL_INT(-1,               button_action_cmd(BTN_VOICE, &s));
+
+  TEST_ASSERT_EQUAL_STRING("Unlocking…",       button_action_toast(BTN_LOCK, &s));
+  TEST_ASSERT_EQUAL_STRING("Climate on…",      button_action_toast(BTN_CLIMATE, &s));
+  TEST_ASSERT_EQUAL_STRING("Opening trunk…",   button_action_toast(BTN_TRUNK, &s));
+  TEST_ASSERT_EQUAL_STRING("Venting windows…", button_action_toast(BTN_WINDOWS, &s));
+  TEST_ASSERT_EQUAL_STRING("",                 button_action_toast(BTN_TEMP_STEPPER, &s));
+  TEST_ASSERT_EQUAL_STRING("",                 button_action_toast(BTN_VOICE, &s));
+
+  s.locked = false;
+  s.climate_on = true;
+  s.extra_flags = EXTRA_SENTRY_ON | EXTRA_DEFROST_ON | EXTRA_WINDOW_OPEN;
+  TEST_ASSERT_EQUAL_STRING("SEN*", button_action_badge(BTN_SENTRY, &s));
+  TEST_ASSERT_EQUAL_STRING("DEF*", button_action_badge(BTN_DEFROST, &s));
+  TEST_ASSERT_EQUAL_STRING("CLS",  button_action_badge(BTN_WINDOWS, &s));
+  TEST_ASSERT_EQUAL_INT(CMD_LOCK,          button_action_cmd(BTN_LOCK, &s));
+  TEST_ASSERT_EQUAL_INT(CMD_CLIMATE_OFF,   button_action_cmd(BTN_CLIMATE, &s));
+  TEST_ASSERT_EQUAL_INT(CMD_SENTRY_OFF,    button_action_cmd(BTN_SENTRY, &s));
+  TEST_ASSERT_EQUAL_INT(CMD_DEFROST_OFF,   button_action_cmd(BTN_DEFROST, &s));
+  TEST_ASSERT_EQUAL_INT(CMD_CLOSE_WINDOWS, button_action_cmd(BTN_WINDOWS, &s));
+  TEST_ASSERT_EQUAL_STRING("Locking…",         button_action_toast(BTN_LOCK, &s));
+  TEST_ASSERT_EQUAL_STRING("Climate off…",     button_action_toast(BTN_CLIMATE, &s));
+  TEST_ASSERT_EQUAL_STRING("Sentry off…",      button_action_toast(BTN_SENTRY, &s));
+  TEST_ASSERT_EQUAL_STRING("Defrost off…",     button_action_toast(BTN_DEFROST, &s));
+  TEST_ASSERT_EQUAL_STRING("Closing windows…", button_action_toast(BTN_WINDOWS, &s));
+}
+
 void test_small_buffer_is_null_terminated(void) {
   char buf[8];
   VehicleState s = base();
@@ -610,6 +680,7 @@ int main(void) {
   RUN_TEST(test_compute_card_layout);
   RUN_TEST(test_hit_test_main_card);
   RUN_TEST(test_hit_test_temp_and_tile_formatters);
+  RUN_TEST(test_button_action_helpers);
   RUN_TEST(test_small_buffer_is_null_terminated);
   return UNITY_END();
 }

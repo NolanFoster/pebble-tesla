@@ -31,6 +31,13 @@ var REFRESH_RETRY_MS = 1500;  // gap between subsequent reads while state lags
 var REFRESH_MAX_READS = 4;    // give up after this many reads (~5s of polling)
 
 // ---- Config persisted via localStorage (set by config page) ----
+function parseBtnSetting(raw, fallback) {
+  if (raw == null || raw === '') return fallback;
+  var n = parseInt(raw, 10);
+  if (isNaN(n)) return fallback;
+  return Math.max(0, Math.min(12, n));
+}
+
 function getConfig() {
   return {
     token: localStorage.getItem('tessie_token') || '',
@@ -41,6 +48,8 @@ function getConfig() {
     confirmFrunk: localStorage.getItem('confirm_frunk') !== '0', // default on (Model 3/Y can't close remotely)
     confirmUnlock: localStorage.getItem('confirm_unlock') === '1', // default off
     quickAction: Math.max(0, Math.min(4, parseInt(localStorage.getItem('quick_action') || '0', 10) || 0)),
+    topBtn: parseBtnSetting(localStorage.getItem('top_btn'), 0),
+    botBtn: parseBtnSetting(localStorage.getItem('bot_btn'), 1),
     vehicles: (function () {
       try {
         var parsed = JSON.parse(localStorage.getItem('saved_vehicles') || '[]');
@@ -253,7 +262,9 @@ function pushState(s, awake) {
     EXTRA_FLAGS:  extraFlags,
     CHARGE_KW:    chargeKw,
     OUTSIDE_TEMP: outsideTemp,
-    QUICK_ACTION: cfg.quickAction
+    QUICK_ACTION: cfg.quickAction,
+    TOP_BTN:      cfg.topBtn,
+    BOT_BTN:      cfg.botBtn
   };
 
   // Only send the paint color when we can identify it, so the watch keeps its
@@ -588,6 +599,8 @@ Pebble.addEventListener('webviewclosed', function (e) {
   var qa = parseInt(cfg.quickAction, 10);
   if (isNaN(qa)) qa = 0;
   localStorage.setItem('quick_action', String(Math.max(0, Math.min(4, qa))));
+  localStorage.setItem('top_btn', String(parseBtnSetting(cfg.topBtn, 0)));
+  localStorage.setItem('bot_btn', String(parseBtnSetting(cfg.botBtn, 1)));
   if (Array.isArray(cfg.vehicles)) {
     localStorage.setItem('saved_vehicles', JSON.stringify(cfg.vehicles));
   }
@@ -603,6 +616,28 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
+var SIDE_BTN_OPTIONS = [
+  [0, 'Lock / Unlock'],
+  [1, 'Climate On / Off'],
+  [2, 'Open Trunk'],
+  [3, 'Open Frunk'],
+  [4, 'Charge Port'],
+  [5, 'Sentry Mode'],
+  [6, 'Max Defrost'],
+  [7, 'Vent / Close Windows'],
+  [8, 'Temp Stepper'],
+  [9, 'Flash Lights'],
+  [10, 'Honk Horn'],
+  [11, 'Refresh'],
+  [12, 'Voice Command']
+];
+
+function buildBtnOptionsHtml(selectedVal) {
+  return SIDE_BTN_OPTIONS.map(function (opt) {
+    return '<option value="' + opt[0] + '"' + (opt[0] === selectedVal ? ' selected' : '') + '>' + opt[1] + '</option>';
+  }).join('');
+}
+
 // Inline config page (data URI keeps everything self-contained, no hosting needed).
 function buildConfigHtml(cfg) {
   var vehiclesJson = JSON.stringify(cfg.vehicles || []).replace(/</g, '\\u003c');
@@ -610,6 +645,8 @@ function buildConfigHtml(cfg) {
   var confirmFrunk = cfg.confirmFrunk !== false;
   var confirmUnlock = !!cfg.confirmUnlock;
   var quickAction = Math.max(0, Math.min(4, parseInt(cfg.quickAction, 10) || 0));
+  var topBtn = parseBtnSetting(cfg.topBtn, 0);
+  var botBtn = parseBtnSetting(cfg.botBtn, 1);
   return '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">' +
     '<style>' +
     'body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:#0a0a0a;color:#f5f5f5}' +
@@ -666,6 +703,12 @@ function buildConfigHtml(cfg) {
     '<option value="4"' + (quickAction === 4 ? ' selected' : '') + '>Start Max Defrost</option>' +
     '</select>' +
     '<p class="note">Runs immediately when launched from a Pebble Quick Launch button.</p>' +
+    '<label>Side Buttons</label>' +
+    '<div class="note" style="margin-top:0;margin-bottom:6px">Top Button (Up)</div>' +
+    '<select id="topbtn">' + buildBtnOptionsHtml(topBtn) + '</select>' +
+    '<div class="note" style="margin-top:10px;margin-bottom:6px">Bottom Button (Down)</div>' +
+    '<select id="botbtn">' + buildBtnOptionsHtml(botBtn) + '</select>' +
+    '<p class="note">Long-press Bottom always opens Temp Stepper; long-press Select starts Voice Command.</p>' +
     '<button type="button" class="save" onclick="save()">Save</button>' +
     '</div><script>' +
     'var SAVED_VEHICLES=' + vehiclesJson + ';' +
@@ -730,7 +773,9 @@ function buildConfigHtml(cfg) {
     'var cf=document.getElementById("confirmfrunk").checked;' +
     'var cu=document.getElementById("confirmunlock").checked;' +
     'var qa=parseInt(document.getElementById("quickaction").value,10)||0;' +
-    'var out={vin:v,useFahrenheit:f,useKm:k,showClock:c,confirmFrunk:cf,confirmUnlock:cu,quickAction:qa,vehicles:SAVED_VEHICLES};' +
+    'var tb=parseInt(document.getElementById("topbtn").value,10);if(isNaN(tb))tb=0;' +
+    'var bb=parseInt(document.getElementById("botbtn").value,10);if(isNaN(bb))bb=1;' +
+    'var out={vin:v,useFahrenheit:f,useKm:k,showClock:c,confirmFrunk:cf,confirmUnlock:cu,quickAction:qa,topBtn:tb,botBtn:bb,vehicles:SAVED_VEHICLES};' +
     'if(t){out.token=t;}' +
     'var rt=(location.href.match(/[?&]return_to=([^&#]*)/)||[])[1];' +
     'var base=rt?decodeURIComponent(rt):"pebblejs://close#";' +
@@ -744,6 +789,7 @@ function buildConfigHtml(cfg) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     CMD: CMD,
+    parseBtnSetting: parseBtnSetting,
     getConfig: getConfig,
     tessie: tessie,
     refreshState: refreshState,
