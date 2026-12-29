@@ -424,9 +424,17 @@ Pebble.addEventListener('webviewclosed', function (e) {
   refreshState();
 });
 
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 // Inline config page (data URI keeps everything self-contained, no hosting needed).
 function buildConfigHtml(cfg) {
-  var hasToken = cfg.token ? 'true' : 'false';
   return '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">' +
     '<style>' +
     'body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:#0a0a0a;color:#f5f5f5}' +
@@ -449,7 +457,7 @@ function buildConfigHtml(cfg) {
     '<input id="token" type="password" placeholder="' + (cfg.token ? '•••••• (saved)' : 'paste token') + '">' +
     '<p class="note">Get yours at <a href="https://dash.tessie.com/settings/api">dash.tessie.com/settings/api</a></p>' +
     '<label>Vehicle VIN</label>' +
-    '<input id="vin" type="text" value="' + (cfg.vin || '') + '" placeholder="5YJ3...">' +
+    '<input id="vin" type="text" value="' + escapeHtml(cfg.vin) + '" placeholder="5YJ3...">' +
     '<div class="row"><input id="usef" type="checkbox" ' + (cfg.useFahrenheit ? 'checked' : '') + '><span>Show temperatures in °F</span></div>' +
     '<div class="row"><input id="usekm" type="checkbox" ' + (cfg.useKm ? 'checked' : '') + '><span>Show distance in km</span></div>' +
     '<div class="row"><input id="showclock" type="checkbox" ' + (cfg.showClock ? 'checked' : '') + '><span>Show clock on screen</span></div>' +

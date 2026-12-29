@@ -688,4 +688,11 @@ describe('buildConfigHtml', function () {
     expect(html).toContain('return_to');
     expect(html).toContain('pebblejs://close#');
   });
+
+  test('escapes HTML special characters in VIN attribute', function () {
+    var m = load({});
+    var html = m.buildConfigHtml({ token: '', vin: '5YJ3"><script>', useFahrenheit: false });
+    expect(html).toContain('value="5YJ3&quot;&gt;&lt;script&gt;"');
+    expect(html).not.toContain('value="5YJ3"><script>"');
+  });
 });

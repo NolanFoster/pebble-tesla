@@ -126,6 +126,13 @@ void fmt_climate_subtitle(const VehicleState *s, char *out, size_t n) {
     snprintf(out, n, "Off  •  in %d°", s->inside_temp);
 }
 
+void fmt_climate_compact(const VehicleState *s, char *out, size_t n) {
+  if (s->climate_on)
+    snprintf(out, n, "AC %d°→%d°", s->inside_temp, s->target_temp);
+  else
+    snprintf(out, n, "AC Off · %d°", s->inside_temp);
+}
+
 const char *awake_label(int awake) {
   switch (awake) {
     case AWAKE_AWAKE:   return "Awake";
@@ -135,8 +142,27 @@ const char *awake_label(int awake) {
   }
 }
 
+void fmt_freshness_age(int age_sec, char *out, size_t n) {
+  if (age_sec < 0)          snprintf(out, n, "%s", "");
+  else if (age_sec < 60)    snprintf(out, n, "%s", "now");
+  else if (age_sec < 3600)  snprintf(out, n, "%dm", age_sec / 60);
+  else if (age_sec < 86400) snprintf(out, n, "%dh", age_sec / 3600);
+  else                      snprintf(out, n, "%s", ">1d");
+}
+
 void fmt_power_subtitle(const VehicleState *s, char *out, size_t n) {
   snprintf(out, n, "%s", awake_label(s->awake));
+}
+
+void fmt_footer_line(const VehicleState *s, int age_sec, char *out, size_t n) {
+  if (age_sec < 0) {
+    snprintf(out, n, "%s", awake_label(s->awake));
+    return;
+  }
+  const char *pwr = (s->awake == AWAKE_WAITING) ? "Sleep soon" : awake_label(s->awake);
+  char age[16];
+  fmt_freshness_age(age_sec, age, sizeof(age));
+  snprintf(out, n, "%s · %s", pwr, age);
 }
 
 bool charge_show_status(const VehicleState *s) {
