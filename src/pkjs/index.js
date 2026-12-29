@@ -45,7 +45,7 @@ function getConfig() {
         return Array.isArray(parsed) ? parsed : [];
       } catch (e) { return []; }
     })(),
-    lastTarget: parseInt(localStorage.getItem('last_target') || '21', 10), // °C
+    lastTarget: parseFloat(localStorage.getItem('last_target') || '21'), // °C (0.5° precision)
     lastLimit: parseInt(localStorage.getItem('last_limit') || '80', 10)    // charge %
   };
 }
@@ -204,8 +204,10 @@ function pushState(s, awake) {
   var climateOn = !!climate.is_climate_on;
 
   var insideC = Math.round(climate.inside_temp != null ? climate.inside_temp : 0);
-  var targetC = Math.round(climate.driver_temp_setting != null
-    ? climate.driver_temp_setting : cfg.lastTarget);
+  // Preserve 0.5°C precision so e.g. 21.5°C round-trips cleanly back to 71°F.
+  var rawTarget = climate.driver_temp_setting != null
+    ? climate.driver_temp_setting : cfg.lastTarget;
+  var targetC = Math.round(rawTarget * 2) / 2;
 
   // remember target so +/- has a base even before next refresh
   localStorage.setItem('last_target', String(targetC));
@@ -387,7 +389,7 @@ function setExactTemperature(displayTemp) {
   var shown = cfg.useFahrenheit
     ? Math.max(59, Math.min(82, Math.round(displayTemp)))
     : targetC;
-  localStorage.setItem('last_target', String(Math.round(targetC)));
+  localStorage.setItem('last_target', String(targetC));
   ensureAwake(function () {
     tessie('POST', '/command/set_temperatures?temperature=' + targetC, function (err, data) {
       if (err) { sendError(err); return; }
@@ -396,7 +398,7 @@ function setExactTemperature(displayTemp) {
       setTimeout(function () {
         refreshAfterCommand(function (s) {
           return s.climate_state &&
-            Math.abs(s.climate_state.driver_temp_setting - targetC) < 0.6;
+            Math.abs(s.climate_state.driver_temp_setting - targetC) < 0.25;
         }, REFRESH_MAX_READS);
       }, REFRESH_FIRST_MS);
     });

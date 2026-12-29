@@ -747,6 +747,31 @@ describe('setExactTemperature and Phase 2 commands', function () {
     expect(global.XMLHttpRequest.last().url).toContain('/command/set_temperatures?temperature=28');
   });
 
+  test('preserves 0.5°C precision through pushState and polls until within 0.25°C', function () {
+    jest.useFakeTimers();
+    var m = load(Object.assign({ use_f: '1', last_target: '21' }, CONFIGURED));
+    m.setExactTemperature(71); // 21.5°C
+    ackStatus('awake');
+    var cmd = global.XMLHttpRequest.last();
+    expect(cmd.url).toContain('/command/set_temperatures?temperature=21.5');
+    expect(global.localStorage.getItem('last_target')).toBe('21.5');
+    cmd.respond(200, { result: true });
+
+    // First post-command poll still reports old 21°C -> must NOT settle early
+    jest.advanceTimersByTime(800);
+    var firstPoll = global.XMLHttpRequest.last();
+    firstPoll.respond(200, { climate_state: { driver_temp_setting: 21 } });
+    var countAfterFirst = global.XMLHttpRequest.instances.length;
+
+    // Retry fires after 1500ms and receives 21.5°C -> displayed as 71°F
+    jest.advanceTimersByTime(1500);
+    expect(global.XMLHttpRequest.instances.length).toBe(countAfterFirst + 1);
+    global.Pebble.sendAppMessage.mockClear();
+    global.XMLHttpRequest.last().respond(200, { climate_state: { driver_temp_setting: 21.5 } });
+    expect(global.Pebble.sendAppMessage.mock.calls[0][0].TARGET_TEMP).toBe(71);
+    expect(global.localStorage.getItem('last_target')).toBe('21.5');
+  });
+
   test('forwards Phase 2 telemetry keys on pushState', function () {
     var m = load(Object.assign({ use_f: '1', confirm_frunk: '1', confirm_unlock: '1' }, CONFIGURED));
     m.refreshState();

@@ -1457,7 +1457,13 @@ static void inbox_received(DictionaryIterator *it, void *ctx) {
   if ((t = dict_find(it, KEY_CHARGE_LIMIT))) { s_charge_limit = t->value->int32; got_state = true; }
   if ((t = dict_find(it, KEY_CHARGE_TIME)))  { s_charge_eta = t->value->int32; got_state = true; }
   if ((t = dict_find(it, KEY_DIST_UNIT)))    { s_dist_km = t->value->int32 != 0; got_state = true; }
-  if ((t = dict_find(it, KEY_TEMP_UNIT)))    { s_use_f = t->value->int32 != 0; got_state = true; }
+  bool unit_changed = false;
+  if ((t = dict_find(it, KEY_TEMP_UNIT))) {
+    bool v = t->value->int32 != 0;
+    unit_changed = (v != s_use_f);
+    s_use_f = v;
+    got_state = true;
+  }
   if ((t = dict_find(it, KEY_SAFETY_FLAGS))) { s_safety_flags = (uint8_t)t->value->int32; got_state = true; }
   if ((t = dict_find(it, KEY_EXTRA_FLAGS)))  { s_extra_flags = (uint8_t)t->value->int32; got_state = true; }
   if ((t = dict_find(it, KEY_CHARGE_KW)))    { s_charge_kw = t->value->int32; got_state = true; }
@@ -1472,7 +1478,18 @@ static void inbox_received(DictionaryIterator *it, void *ctx) {
     s_last_updated = time(NULL);
     save_state();                                     // cache for the next cold launch
     if (s_card_layer) layer_mark_dirty(s_card_layer);
-    if (s_temp_layer) layer_mark_dirty(s_temp_layer);
+    if (s_temp_layer) {
+      if (unit_changed) {
+        // Never send a pending edit computed in the old temperature unit.
+        cancel_temp_timer();
+        s_stepper_dirty = false;
+      }
+      if (!s_stepper_dirty) {
+        s_stepper_temp = clamp_display_temp(
+          s_target_temp > 0 ? s_target_temp : (s_use_f ? 70 : 21), s_use_f);
+      }
+      layer_mark_dirty(s_temp_layer);
+    }
     update_action_bar_icons();                        // lock/climate glyph follows state
     if (s_controls_menu) menu_layer_reload_data(s_controls_menu);
     // Only dismiss an in-flight spinner; keep timed confirmations readable for
