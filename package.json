@@ -23,6 +23,14 @@
     "sdkVersion": "3",
     "enableMultiJS": true,
     "capabilities": ["configurable"],
+    "usesPermissions": [
+      {
+        "name": "Internet",
+        "parameters": {
+          "domains": ["api.tessie.com"]
+        }
+      }
+    ],
     "targetPlatforms": ["basalt", "chalk", "diorite", "emery", "flint", "gabbro"],
     "watchapp": {
       "watchface": false
