@@ -474,19 +474,21 @@ void test_compute_card_layout(void) {
   TEST_ASSERT_TRUE(em.footer_y >= em.lock_target.y + em.lock_target.h);
   TEST_ASSERT_TRUE(em.range_y + 18 <= em.lock_target.y);
 
-  // Gabbro (260x260 round): uses side-by-side pill tiles inside the 130px circle
+  // Gabbro (260x260 round): uses side-by-side pill tiles inside inner bezel
+  // radius 117 (130 - 9px outer battery bar - 4px margin)
   CardLayout gb = compute_card_layout(260, 260, 34, true, true);
   TEST_ASSERT_TRUE(gb.use_tiles);
   TEST_ASSERT_TRUE(gb.lock_target.h >= 44);
   TEST_ASSERT_TRUE(gb.lock_target.w >= 80);
   TEST_ASSERT_TRUE(gb.climate_target.x + gb.climate_target.w <= 260 - 34);
-  // Check all 4 outer bottom corners lie strictly inside circle radius 130
+  TEST_ASSERT_TRUE(gb.footer_y > gb.lock_target.y + gb.lock_target.h);
+  // Check all 4 outer bottom corners lie strictly inside inner bezel radius 117
   int cx = 130, cy = 130;
   int lx = gb.lock_target.x - cx;
   int rx = (gb.climate_target.x + gb.climate_target.w) - cx;
   int by = (gb.lock_target.y + gb.lock_target.h) - cy;
-  TEST_ASSERT_TRUE(lx * lx + by * by < 130 * 130);
-  TEST_ASSERT_TRUE(rx * rx + by * by < 130 * 130);
+  TEST_ASSERT_TRUE(lx * lx + by * by < 117 * 117);
+  TEST_ASSERT_TRUE(rx * rx + by * by < 117 * 117);
 
   // Basalt (144x168 rect) and Chalk (180x180 round): keep stacked rows
   CardLayout bs = compute_card_layout(144, 168, 36, true, false);
@@ -496,6 +498,7 @@ void test_compute_card_layout(void) {
   CardLayout ck = compute_card_layout(180, 180, 34, true, true);
   TEST_ASSERT_FALSE(ck.use_tiles);
   TEST_ASSERT_TRUE(ck.climate_target.y > ck.lock_target.y);
+  TEST_ASSERT_TRUE(ck.climate_target.y + ck.climate_target.h <= 160);
 }
 
 void test_hit_test_main_card(void) {
