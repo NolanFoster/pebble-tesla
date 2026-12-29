@@ -114,13 +114,101 @@ function runPluginAction(actionId, cfg, httpReq, cb) {
   });
 }
 
-// Guarded registration for Pebble SDK 4.44+ Manifest v2 plugin host runtime.
-if (typeof PebblePlugin !== 'undefined' && typeof PebblePlugin.register === 'function') {
-  PebblePlugin.register({
-    id: 'tesla-control-plugin',
-    fetch: function (cfg, httpGet, cb) { fetchTeslaComplications(cfg, httpGet, cb); },
-    runAction: function (actionId, cfg, httpReq, cb) { runPluginAction(actionId, cfg, httpReq, cb); }
-  });
+function createFetchGet(fetchFn) {
+  return function (url, headers, cb) {
+    Promise.resolve(fetchFn(url, { method: 'GET', headers: headers }))
+      .then(function (res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      })
+      .then(function (data) { cb(null, data); })
+      .catch(function (err) { cb(err); });
+  };
+}
+
+function createFetchReq(fetchFn) {
+  return function (method, url, headers, cb) {
+    Promise.resolve(fetchFn(url, { method: method, headers: headers }))
+      .then(function (res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      })
+      .then(function (data) { cb(null, data); })
+      .catch(function (err) { cb(err); });
+  };
+}
+
+function readConfigFromStorage() {
+  if (typeof localStorage === 'undefined') return {};
+  return {
+    token: localStorage.getItem('tessie_token') || '',
+    vin: localStorage.getItem('tessie_vin') || '',
+    useFahrenheit: localStorage.getItem('use_f') === '1',
+    useKm: localStorage.getItem('use_km') === '1'
+  };
+}
+
+function registerPluginHandlers(pebbleObj, fetchFn, getConfigFn) {
+  if (!pebbleObj) return false;
+  var registered = false;
+
+  if (typeof pebbleObj.registerSourceHandler === 'function') {
+    pebbleObj.registerSourceHandler(function (request, respond) {
+      var cfg = typeof getConfigFn === 'function' ? getConfigFn() : {};
+      if (!cfg || !cfg.token || !cfg.vin) {
+        respond.error('PLUGIN_UNAVAILABLE');
+        return;
+      }
+      fetchTeslaComplications(cfg, createFetchGet(fetchFn), function (err, comps) {
+        if (err) {
+          respond.error('PLUGIN_UNAVAILABLE');
+          return;
+        }
+        var properties = {};
+        Object.keys(comps).forEach(function (key) {
+          properties[key] = { shortText: { text: String(comps[key]) } };
+        });
+        respond.data({
+          validUntilMs: Date.now() + 60000,
+          instances: [{
+            instanceId: String(cfg.vin),
+            properties: properties
+          }]
+        });
+      });
+    });
+    registered = true;
+  }
+
+  if (typeof pebbleObj.registerActionHandler === 'function') {
+    pebbleObj.registerActionHandler(function (request, respond) {
+      var actionId = request && request.action;
+      if (!ACTION_ENDPOINTS[actionId]) {
+        respond.error('UNKNOWN_ACTION');
+        return;
+      }
+      var cfg = typeof getConfigFn === 'function' ? getConfigFn() : {};
+      if (!cfg || !cfg.token || !cfg.vin) {
+        respond.error('PLUGIN_UNAVAILABLE');
+        return;
+      }
+      runPluginAction(actionId, cfg, createFetchReq(fetchFn), function (err) {
+        if (err) {
+          respond.error('ACTION_FAILED');
+          return;
+        }
+        respond.success();
+      });
+    });
+    registered = true;
+  }
+
+  return registered;
+}
+
+// Register with the documented Pebble Manifest v2 plugin runtime API.
+if (typeof Pebble !== 'undefined' && typeof fetch === 'function') {
+  registerPluginHandlers(Pebble, fetch, readConfigFromStorage);
 }
 
 if (typeof module !== 'undefined' && module.exports) {
@@ -128,6 +216,9 @@ if (typeof module !== 'undefined' && module.exports) {
     ACTION_ENDPOINTS: ACTION_ENDPOINTS,
     formatComplications: formatComplications,
     fetchTeslaComplications: fetchTeslaComplications,
-    runPluginAction: runPluginAction
+    runPluginAction: runPluginAction,
+    createFetchGet: createFetchGet,
+    createFetchReq: createFetchReq,
+    registerPluginHandlers: registerPluginHandlers
   };
 }

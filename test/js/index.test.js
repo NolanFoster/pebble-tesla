@@ -848,6 +848,10 @@ describe('Phase 3: voice commands, quick launch, and rich glance', function () {
     expect(m.parseVoiceCommand('set temp 21', { useFahrenheit: false })).toEqual({ cmd: m.CMD.SET_TEMP, arg: 21 });
     expect(m.parseVoiceCommand('set 72 f', { useFahrenheit: false })).toEqual({ cmd: m.CMD.SET_TEMP, arg: 22 });
     expect(m.parseVoiceCommand('set 22 c', { useFahrenheit: true })).toEqual({ cmd: m.CMD.SET_TEMP, arg: 72 });
+    expect(m.parseVoiceCommand('set temperature to 21.5 C', { useFahrenheit: false })).toEqual({ cmd: m.CMD.SET_TEMP, arg: 21.5 });
+    expect(m.parseVoiceCommand('set temperature to 21.5 celsius', { useFahrenheit: true })).toEqual({ cmd: m.CMD.SET_TEMP, arg: 71 });
+    expect(m.parseVoiceCommand('set temperature to 20 Fahrenheit', { useFahrenheit: false })).toEqual({ error: 'Invalid temperature' });
+    expect(m.parseVoiceCommand('set temperature to 72 degrees fahrenheit', { useFahrenheit: true })).toEqual({ cmd: m.CMD.SET_TEMP, arg: 72 });
     expect(m.parseVoiceCommand('set temp 99', { useFahrenheit: true })).toEqual({ error: 'Invalid temperature' });
     expect(m.parseVoiceCommand('set temp 40 f', { useFahrenheit: true })).toEqual({ error: 'Invalid temperature' });
     expect(m.parseVoiceCommand('', {})).toEqual({ error: 'No voice command' });

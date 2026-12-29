@@ -474,11 +474,13 @@ function parseVoiceCommand(text, cfg) {
     return { cmd: /\b(off|stop|disable)\b/.test(t) ? CMD.SENTRY_OFF : CMD.SENTRY_ON };
   }
 
-  var tempMatch = t.match(/(?:temp(?:erature)?|cool|heat|warm|ac|a\/c|climate|set).*?(\d{2})(?:\s*(?:°|deg(?:rees?)?)?\s*([fc])\b)?/)
-    || t.match(/\b(\d{2})\s*(?:°\s*([fc])?|deg(?:rees?)?(?:\s*([fc]))?|\s*([fc]))\b/);
+  var tempMatch = t.match(/(?:temp(?:erature)?|cool|heat|warm|ac|a\/c|climate|set)\b[^0-9]*?(-?\d+(?:\.\d+)?)\s*(?:°|deg(?:rees?)?)?\s*(fahrenheit|celsius|centigrade|[fc])\b/)
+    || t.match(/(?:temp(?:erature)?|cool|heat|warm|ac|a\/c|climate|set)\b[^0-9]*?(-?\d+(?:\.\d+)?)(?=\s|$)/)
+    || t.match(/\b(-?\d+(?:\.\d+)?)\s*(?:(?:°\s*|deg(?:rees?)?\s*)(fahrenheit|celsius|centigrade|[fc])?|(fahrenheit|celsius|centigrade|[fc]))\b/);
   if (tempMatch) {
-    var n = parseInt(tempMatch[1], 10);
-    var unit = tempMatch[2] || tempMatch[3] || tempMatch[4] || '';
+    var n = parseFloat(tempMatch[1]);
+    var rawUnit = tempMatch[2] || tempMatch[3] || '';
+    var unit = rawUnit ? rawUnit.charAt(0) : '';
     var spokenF;
     if (unit === 'f') spokenF = true;
     else if (unit === 'c') spokenF = false;
@@ -490,9 +492,11 @@ function parseVoiceCommand(text, cfg) {
     if (!spokenF && (n < 15 || n > 28)) return { error: 'Invalid temperature' };
 
     var useF = !!(cfg && cfg.useFahrenheit);
-    var displayTemp = n;
-    if (spokenF && !useF) displayTemp = Math.round((n - 32) * 5 / 9);
+    var displayTemp;
+    if (spokenF && !useF) displayTemp = Math.round(((n - 32) * 5 / 9) * 2) / 2;
     else if (!spokenF && useF) displayTemp = Math.round(n * 9 / 5 + 32);
+    else if (useF) displayTemp = Math.round(n);
+    else displayTemp = Math.round(n * 2) / 2;
     return { cmd: CMD.SET_TEMP, arg: displayTemp };
   }
 

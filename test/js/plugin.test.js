@@ -136,4 +136,69 @@ describe('Manifest v2 Watchface Complications Plugin', function () {
       });
     });
   });
+
+  describe('registerPluginHandlers', function () {
+    test('registers source and action handlers via Pebble host API and adapts fetch responses', function (done) {
+      var sourceHandler;
+      var actionHandler;
+      var mockPebble = {
+        registerSourceHandler: jest.fn(function (fn) { sourceHandler = fn; }),
+        registerActionHandler: jest.fn(function (fn) { actionHandler = fn; })
+      };
+      var mockFetch = jest.fn(function (url, opts) {
+        if (opts.method === 'GET') {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: function () {
+              return Promise.resolve({
+                charge_state: { battery_level: 84, battery_range: 240, charging_state: 'Disconnected' },
+                climate_state: { is_climate_on: false },
+                vehicle_state: { locked: true }
+              });
+            }
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: function () { return Promise.resolve({ result: true }); }
+        });
+      });
+      var getCfg = function () { return { token: 'tok_123', vin: '5YJ3TEST', useFahrenheit: true, useKm: false }; };
+
+      expect(PLUGIN.registerPluginHandlers(mockPebble, mockFetch, getCfg)).toBe(true);
+      expect(mockPebble.registerSourceHandler).toHaveBeenCalledTimes(1);
+      expect(mockPebble.registerActionHandler).toHaveBeenCalledTimes(1);
+
+      var sourceRespond = {
+        data: jest.fn(function (payload) {
+          expect(payload.validUntilMs).toBeGreaterThan(Date.now());
+          expect(payload.instances).toEqual([{
+            instanceId: '5YJ3TEST',
+            properties: {
+              battery: { shortText: { text: '84%' } },
+              range: { shortText: { text: '240 mi' } },
+              lock_status: { shortText: { text: 'Locked' } },
+              climate_status: { shortText: { text: 'Off' } },
+              charge_status: { shortText: { text: 'Idle' } }
+            }
+          }]);
+
+          var actionRespond = {
+            success: jest.fn(function () {
+              var badRespond = { success: jest.fn(), error: jest.fn() };
+              actionHandler({ action: 'unknown', args: {} }, badRespond);
+              expect(badRespond.error).toHaveBeenCalledWith('UNKNOWN_ACTION');
+              done();
+            }),
+            error: jest.fn(function (code) { done(new Error('Unexpected action error: ' + code)); })
+          };
+          actionHandler({ action: 'lock', args: {} }, actionRespond);
+        }),
+        error: jest.fn(function (code) { done(new Error('Unexpected source error: ' + code)); })
+      };
+      sourceHandler({ category: 'vehicle', item: 'tesla' }, sourceRespond);
+    });
+  });
 });

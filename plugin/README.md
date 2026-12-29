@@ -24,6 +24,13 @@ It lives in `plugin/` so the primary watchapp's root `package.json` stays compat
 | `stop_climate` | Stop Climate | `POST /{vin}/command/stop_climate?wait_for_completion=true` |
 | `refresh` | Refresh State | `GET /{vin}/state` |
 
+## Runtime Registration
+
+Uses the documented Pebble Manifest v2 plugin host API (`Pebble.registerSourceHandler` and `Pebble.registerActionHandler`) backed by the runtime's global `fetch`:
+
+- Source handler responds with `respond.data({ validUntilMs, instances })` or `respond.error('PLUGIN_UNAVAILABLE')`.
+- Action handler responds with `respond.success()`, `respond.error('UNKNOWN_ACTION')`, or `respond.error('ACTION_FAILED')`.
+
 ## Packaging with Pebble SDK 4.44+
 
 When building with a Pebble SDK version that supports Manifest v2 plugins:
