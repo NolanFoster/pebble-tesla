@@ -459,6 +459,45 @@ void test_controls_sections_and_toggles(void) {
   TEST_ASSERT_EQUAL_INT(CMD_CLOSE_WINDOWS, windows_toggle_cmd(&s));
 }
 
+void test_compute_card_layout(void) {
+  // Emery (200x228 rect): uses side-by-side pill tiles (73x44 each, 6px gutter)
+  CardLayout em = compute_card_layout(200, 228, 36, true, false);
+  TEST_ASSERT_TRUE(em.use_tiles);
+  TEST_ASSERT_EQUAL_INT(6, em.lock_target.x);
+  TEST_ASSERT_EQUAL_INT(160, em.lock_target.y);
+  TEST_ASSERT_EQUAL_INT(73, em.lock_target.w);
+  TEST_ASSERT_EQUAL_INT(44, em.lock_target.h);
+  TEST_ASSERT_EQUAL_INT(85, em.climate_target.x);
+  TEST_ASSERT_EQUAL_INT(160, em.climate_target.y);
+  TEST_ASSERT_EQUAL_INT(73, em.climate_target.w);
+  TEST_ASSERT_EQUAL_INT(44, em.climate_target.h);
+  TEST_ASSERT_TRUE(em.footer_y >= em.lock_target.y + em.lock_target.h);
+  TEST_ASSERT_TRUE(em.range_y + 18 <= em.lock_target.y);
+
+  // Gabbro (260x260 round): uses side-by-side pill tiles inside the 130px circle
+  CardLayout gb = compute_card_layout(260, 260, 34, true, true);
+  TEST_ASSERT_TRUE(gb.use_tiles);
+  TEST_ASSERT_TRUE(gb.lock_target.h >= 44);
+  TEST_ASSERT_TRUE(gb.lock_target.w >= 80);
+  TEST_ASSERT_TRUE(gb.climate_target.x + gb.climate_target.w <= 260 - 34);
+  // Check all 4 outer bottom corners lie strictly inside circle radius 130
+  int cx = 130, cy = 130;
+  int lx = gb.lock_target.x - cx;
+  int rx = (gb.climate_target.x + gb.climate_target.w) - cx;
+  int by = (gb.lock_target.y + gb.lock_target.h) - cy;
+  TEST_ASSERT_TRUE(lx * lx + by * by < 130 * 130);
+  TEST_ASSERT_TRUE(rx * rx + by * by < 130 * 130);
+
+  // Basalt (144x168 rect) and Chalk (180x180 round): keep stacked rows
+  CardLayout bs = compute_card_layout(144, 168, 36, true, false);
+  TEST_ASSERT_FALSE(bs.use_tiles);
+  TEST_ASSERT_TRUE(bs.climate_target.y > bs.lock_target.y);
+
+  CardLayout ck = compute_card_layout(180, 180, 34, true, true);
+  TEST_ASSERT_FALSE(ck.use_tiles);
+  TEST_ASSERT_TRUE(ck.climate_target.y > ck.lock_target.y);
+}
+
 void test_hit_test_main_card(void) {
   // Out of bounds
   TEST_ASSERT_EQUAL_INT(TOUCH_NONE, hit_test_main_card(-1, 10, 200, 228, 36, true, false));
@@ -466,36 +505,69 @@ void test_hit_test_main_card(void) {
   TEST_ASSERT_EQUAL_INT(TOUCH_NONE, hit_test_main_card(10, 228, 200, 228, 36, true, false));
   TEST_ASSERT_EQUAL_INT(TOUCH_NONE, hit_test_main_card(10, 10, 36, 228, 36, true, false));
 
-  // Emery (200x228, ab_w=36, rect, show_clock=true)
-  // Action bar thirds: 228/3 = 76, 2*228/3 = 152
+  // Emery (200x228, ab_w=36, rect, show_clock=true) — 2-column pill tiles
   TEST_ASSERT_EQUAL_INT(TOUCH_ACTION_UP,     hit_test_main_card(170, 20,  200, 228, 36, true, false));
   TEST_ASSERT_EQUAL_INT(TOUCH_ACTION_SELECT, hit_test_main_card(170, 100, 200, 228, 36, true, false));
   TEST_ASSERT_EQUAL_INT(TOUCH_ACTION_DOWN,   hit_test_main_card(170, 200, 200, 228, 36, true, false));
-  // Header is inert
-  TEST_ASSERT_EQUAL_INT(TOUCH_NONE,        hit_test_main_card(60, 10,  200, 228, 36, true, false));
-  // Gauge: y0=6, clock=20, name=28 => gauge_top=54; diam=110, range=18 => rows_top=184
-  // pitch=(224-184)/3 = 13 => lock=[184,197), climate=[197,210), footer=[210,228)
-  TEST_ASSERT_EQUAL_INT(TOUCH_GAUGE,       hit_test_main_card(60, 100, 200, 228, 36, true, false));
-  TEST_ASSERT_EQUAL_INT(TOUCH_LOCK_ROW,    hit_test_main_card(60, 186, 200, 228, 36, true, false));
-  TEST_ASSERT_EQUAL_INT(TOUCH_CLIMATE_ROW, hit_test_main_card(60, 200, 200, 228, 36, true, false));
-  TEST_ASSERT_EQUAL_INT(TOUCH_NONE,        hit_test_main_card(60, 215, 200, 228, 36, true, false));
+  TEST_ASSERT_EQUAL_INT(TOUCH_NONE,          hit_test_main_card(60, 10,   200, 228, 36, true, false));
+  TEST_ASSERT_EQUAL_INT(TOUCH_GAUGE,         hit_test_main_card(60, 100,  200, 228, 36, true, false));
+  TEST_ASSERT_EQUAL_INT(TOUCH_LOCK_ROW,      hit_test_main_card(40, 180,  200, 228, 36, true, false));
+  TEST_ASSERT_EQUAL_INT(TOUCH_NONE,          hit_test_main_card(81, 180,  200, 228, 36, true, false)); // gutter
+  TEST_ASSERT_EQUAL_INT(TOUCH_CLIMATE_ROW,   hit_test_main_card(120, 180, 200, 228, 36, true, false));
+  TEST_ASSERT_EQUAL_INT(TOUCH_NONE,          hit_test_main_card(60, 215,  200, 228, 36, true, false)); // footer
 
-  // Emery without clock: y0=6, clock=0, name=28 => gauge_top=34; diam=110, orn=8 => rows_top=172
-  // pitch=(224-172)/3 = 17 => lock=[172,189), climate=[189,206)
-  TEST_ASSERT_EQUAL_INT(TOUCH_GAUGE,       hit_test_main_card(60, 40,  200, 228, 36, false, false));
-  TEST_ASSERT_EQUAL_INT(TOUCH_LOCK_ROW,    hit_test_main_card(60, 175, 200, 228, 36, false, false));
-  TEST_ASSERT_EQUAL_INT(TOUCH_CLIMATE_ROW, hit_test_main_card(60, 192, 200, 228, 36, false, false));
+  // Basalt (144x168, stacked rows)
+  CardLayout bs = compute_card_layout(144, 168, 36, false, false);
+  TEST_ASSERT_EQUAL_INT(TOUCH_LOCK_ROW,    hit_test_main_card(40, bs.lock_target.y + 4,    144, 168, 36, false, false));
+  TEST_ASSERT_EQUAL_INT(TOUCH_CLIMATE_ROW, hit_test_main_card(40, bs.climate_target.y + 4, 144, 168, 36, false, false));
 
-  // Gabbro (260x260, ab_w=34, round, show_clock=true)
-  // y0=20, bot=20, avail=240, clock=20, name=28 => gauge_top=68; diam=96, range=18 => rows_top=184
-  // pitch=(240-184)/2 = 28 => lock=[184,212), climate=[212,240)
+  // Gabbro (260x260, round) — 2-column pill tiles
+  CardLayout gb = compute_card_layout(260, 260, 34, true, true);
   TEST_ASSERT_EQUAL_INT(TOUCH_ACTION_UP,     hit_test_main_card(240, 30,  260, 260, 34, true, true));
   TEST_ASSERT_EQUAL_INT(TOUCH_ACTION_SELECT, hit_test_main_card(240, 130, 260, 260, 34, true, true));
   TEST_ASSERT_EQUAL_INT(TOUCH_ACTION_DOWN,   hit_test_main_card(240, 230, 260, 260, 34, true, true));
   TEST_ASSERT_EQUAL_INT(TOUCH_NONE,          hit_test_main_card(100, 25,  260, 260, 34, true, true));
   TEST_ASSERT_EQUAL_INT(TOUCH_GAUGE,         hit_test_main_card(100, 110, 260, 260, 34, true, true));
-  TEST_ASSERT_EQUAL_INT(TOUCH_LOCK_ROW,      hit_test_main_card(100, 195, 260, 260, 34, true, true));
-  TEST_ASSERT_EQUAL_INT(TOUCH_CLIMATE_ROW,   hit_test_main_card(100, 220, 260, 260, 34, true, true));
+  TEST_ASSERT_EQUAL_INT(TOUCH_LOCK_ROW,      hit_test_main_card(gb.lock_target.x + 20, gb.lock_target.y + 20, 260, 260, 34, true, true));
+  TEST_ASSERT_EQUAL_INT(TOUCH_CLIMATE_ROW,   hit_test_main_card(gb.climate_target.x + 20, gb.climate_target.y + 20, 260, 260, 34, true, true));
+}
+
+void test_hit_test_temp_and_tile_formatters(void) {
+  // Temp stepper (emery 200x228, ab_w=36)
+  TEST_ASSERT_EQUAL_INT(TEMP_TOUCH_UP,      hit_test_temp_window(180, 20,  200, 228, 36));
+  TEST_ASSERT_EQUAL_INT(TEMP_TOUCH_AC,      hit_test_temp_window(180, 114, 200, 228, 36));
+  TEST_ASSERT_EQUAL_INT(TEMP_TOUCH_DOWN,    hit_test_temp_window(180, 200, 200, 228, 36));
+  TEST_ASSERT_EQUAL_INT(TEMP_TOUCH_AC,      hit_test_temp_window(80,  156, 200, 228, 36));
+  TEST_ASSERT_EQUAL_INT(TEMP_TOUCH_DEFROST, hit_test_temp_window(80,  184, 200, 228, 36));
+  TEST_ASSERT_EQUAL_INT(TEMP_TOUCH_NONE,    hit_test_temp_window(80,  100, 200, 228, 36));
+
+  // Tile formatters
+  char top[24], sub[24];
+  VehicleState s = base();
+  s.locked = true; s.extra_flags = 0;
+  fmt_lock_tile(&s, top, sizeof(top), sub, sizeof(sub));
+  TEST_ASSERT_EQUAL_STRING("Locked", top);
+  TEST_ASSERT_EQUAL_STRING("Doors", sub);
+
+  s.locked = false; s.extra_flags = EXTRA_SENTRY_ON;
+  fmt_lock_tile(&s, top, sizeof(top), sub, sizeof(sub));
+  TEST_ASSERT_EQUAL_STRING("Unlocked", top);
+  TEST_ASSERT_EQUAL_STRING("Sentry", sub);
+
+  s.climate_on = false; s.inside_temp = 68; s.target_temp = 72; s.extra_flags = 0;
+  fmt_climate_tile(&s, top, sizeof(top), sub, sizeof(sub));
+  TEST_ASSERT_EQUAL_STRING("68°", top);
+  TEST_ASSERT_EQUAL_STRING("AC Off", sub);
+
+  s.climate_on = true;
+  fmt_climate_tile(&s, top, sizeof(top), sub, sizeof(sub));
+  TEST_ASSERT_EQUAL_STRING("68°→72°", top);
+  TEST_ASSERT_EQUAL_STRING("AC On", sub);
+
+  s.extra_flags = EXTRA_DEFROST_ON;
+  fmt_climate_tile(&s, top, sizeof(top), sub, sizeof(sub));
+  TEST_ASSERT_EQUAL_STRING("68°→72°", top);
+  TEST_ASSERT_EQUAL_STRING("Defrost", sub);
 }
 
 void test_small_buffer_is_null_terminated(void) {
@@ -535,7 +607,9 @@ int main(void) {
   RUN_TEST(test_fmt_open_alert);
   RUN_TEST(test_phase2_detail_formatters);
   RUN_TEST(test_controls_sections_and_toggles);
+  RUN_TEST(test_compute_card_layout);
   RUN_TEST(test_hit_test_main_card);
+  RUN_TEST(test_hit_test_temp_and_tile_formatters);
   RUN_TEST(test_small_buffer_is_null_terminated);
   return UNITY_END();
 }

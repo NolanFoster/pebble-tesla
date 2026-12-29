@@ -129,10 +129,11 @@ static DictationSession *s_dictation = NULL;
 #endif
 
 #if PBL_API_EXISTS(touch_service_subscribe)
-static bool    s_touch_subscribed = false;
-static bool    s_touch_down       = false;
-static int16_t s_touch_x          = 0;
-static int16_t s_touch_y          = 0;
+static bool    s_touch_subscribed  = false;
+static bool    s_touch_down        = false;
+static bool    s_hold_touch_active = false;
+static int16_t s_touch_x           = 0;
+static int16_t s_touch_y           = 0;
 #endif
 
 // Forward decls
@@ -141,6 +142,7 @@ static void send_voice_command(const char *text);
 static void start_voice_command(void);
 static void trigger_lock_toggle(void);
 static void trigger_climate_toggle(void);
+static void trigger_defrost_toggle(void);
 static void temp_step(int delta);
 static void cancel_quick_action(void);
 static void update_action_bar_icons(void);
@@ -574,60 +576,60 @@ static void draw_status_row(GContext *gctx, GRect content, int16_t y, int16_t h,
 #endif
 }
 
+static void draw_status_tile(GContext *gctx, CardRect r, GColor border,
+                             const char *top, const char *sub, GColor sub_color) {
+  GRect box = GRect(r.x, r.y, r.w, r.h);
+#if defined(PBL_COLOR)
+  graphics_context_set_fill_color(gctx, GColorOxfordBlue);
+  graphics_fill_rect(gctx, box, 8, GCornersAll);
+  graphics_context_set_stroke_color(gctx, border);
+  graphics_context_set_stroke_width(gctx, 2);
+  graphics_draw_round_rect(gctx, box, 8);
+  graphics_context_set_text_color(gctx, GColorWhite);
+#else
+  graphics_context_set_stroke_color(gctx, GColorBlack);
+  graphics_context_set_stroke_width(gctx, 1);
+  graphics_draw_round_rect(gctx, box, 6);
+  graphics_context_set_text_color(gctx, GColorBlack);
+  (void)border;
+  (void)sub_color;
+#endif
+  graphics_draw_text(gctx, top, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
+    GRect(box.origin.x + 2, box.origin.y + 2, box.size.w - 4, 22),
+    GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+#if defined(PBL_COLOR)
+  graphics_context_set_text_color(gctx, sub_color);
+#endif
+  graphics_draw_text(gctx, sub, fonts_get_system_font(FONT_KEY_GOTHIC_14),
+    GRect(box.origin.x + 2, box.origin.y + 22, box.size.w - 4, 18),
+    GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+}
+
 // Draws a single screenful of vehicle status: name, the battery hero, an
-// art-glass ornament band, then lock / climate / power rows. Strings come from
-// the shared logic.c formatters so the card text stays consistent with the rest
-// of the app. Layout is bounds-relative so taller screens (emery) breathe.
+// art-glass ornament band, then lock / climate / power rows (or side-by-side
+// rounded pill tiles on large touch displays). Geometry comes from the shared
+// compute_card_layout() helper in logic.c so drawing and touch hit-testing
+// never drift apart.
 static void card_update_proc(Layer *layer, GContext *gctx) {
   GRect b = layer_get_bounds(layer);
   VehicleState st = current_state();
+  const int full_w = b.size.w + PBL_IF_ROUND_ELSE(0, AB_WIDTH);
+  CardLayout lay = compute_card_layout(full_w, b.size.h, AB_WIDTH, s_show_clock,
+                                       PBL_IF_ROUND_ELSE(true, false));
 
   GColor fg = PBL_IF_COLOR_ELSE(GColorWhite, GColorBlack);
 #if defined(PBL_ROUND)
   const GTextAlignment align = GTextAlignmentCenter;
-  const int16_t left_m = (b.size.w >= 240) ? 18 : 10;
-  const int16_t right_x = b.size.w - AB_WIDTH - 4;
-  GRect content = GRect(left_m, b.origin.y, right_x - left_m, b.size.h);
 #else
   const GTextAlignment align = GTextAlignmentLeft;
-  const int16_t pad = 6;
-  GRect content = GRect(b.origin.x + pad, b.origin.y,
-                        b.size.w - 2 * pad, b.size.h);
 #endif
+  GRect content = GRect(lay.content_x, b.origin.y, lay.content_w, b.size.h);
 
   char line[40];
   GFont f_name = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
   GFont f_body = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
 
-  // Slot heights for the fixed elements; the battery hero flexes to fill what's
-  // left so short screens (basalt/diorite, 168px) stay tight while emery (228px)
-  // gives the hero a commanding diameter. `bot` keeps the lowest row inside the
-  // circle on round. Round wastes its corners, so it drops the power footer and
-  // shows two status rows; rectangular displays show three.
-  const int16_t y0  = PBL_IF_ROUND_ELSE(20, 6);
-  const int16_t bot = PBL_IF_ROUND_ELSE(20, 4);
-  const int16_t avail = content.size.h - bot;                // usable bottom edge offset
-  const int16_t name_slot = 28, range_slot = 18;
-  // A glanceable clock atop the card (optional). When shown it claims its own
-  // slot; the battery hero flexes below to absorb it where there's slack (emery).
-  // On the short 168px screens the hero is already pinned to its floor, so we
-  // also drop the decorative ornament band (below) to fund the clock's row
-  // rather than push the footer off-screen.
-  const int16_t clock_slot = s_show_clock ? 20 : 0;
-  const int16_t orn_slot = PBL_IF_ROUND_ELSE(0, s_show_clock ? 0 : 8);  // no ornament on the cramped circle
-  const int16_t rows_reserve = PBL_IF_ROUND_ELSE(34, 56);
-  const int      n_rows = PBL_IF_ROUND_ELSE(2, 3);
-  int16_t diam = avail - y0 - clock_slot - name_slot - range_slot - orn_slot - rows_reserve;
-  const int16_t dmax = PBL_IF_ROUND_ELSE(96, 110);
-  if (diam > content.size.w - 8) diam = content.size.w - 8;  // never overflow narrow cards
-  if (diam > dmax) diam = dmax;
-  if (diam < 54) diam = 54;                                  // keep room for the LECO number
-
-  int16_t y = y0;
-
   // Current time, so the clock stays glanceable while the app is left open.
-  // Read straight from the watch (no phone needed); a MINUTE_UNIT tick redraws
-  // the card. Follows the watch's 12h/24h system setting.
   if (s_show_clock) {
     char tbuf[8];
     time_t now = time(NULL);
@@ -638,60 +640,60 @@ static void card_update_proc(Layer *layer, GContext *gctx) {
     if (!h24 && tbuf[0] == '0') tstr++;  // "09:41" -> "9:41"
     graphics_context_set_text_color(gctx, fg);
     graphics_draw_text(gctx, tstr, f_body,
-      GRect(content.origin.x, y, content.size.w, clock_slot),
+      GRect(content.origin.x, lay.clock_y, content.size.w, 20),
       GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
-    y += clock_slot;
   }
 
   // Vehicle name (or "Status").
   graphics_context_set_text_color(gctx, fg);
   graphics_draw_text(gctx, status_header_text(s_name), f_name,
-    GRect(content.origin.x, y, content.size.w, 28),
+    GRect(content.origin.x, lay.name_y, content.size.w, 28),
     GTextOverflowModeTrailingEllipsis, align, NULL);
-  y += name_slot;
 
   // Battery hero: a bold ring, centered in the card width.
-  GRect gauge = GRect(content.origin.x + (content.size.w - diam) / 2, y, diam, diam);
+  GRect gauge = GRect(lay.gauge.x, lay.gauge.y, lay.gauge.w, lay.gauge.h);
   draw_battery_gauge(gctx, gauge, &st, s_anim_pct);
-  y += diam + 2;
 
   // Range, just beneath the ring.
   graphics_context_set_text_color(gctx, fg);
   fmt_range(&st, line, sizeof(line));
   graphics_draw_text(gctx, line, f_body,
-    GRect(content.origin.x, y, content.size.w, range_slot),
+    GRect(content.origin.x, lay.range_y, content.size.w, 18),
     GTextOverflowModeTrailingEllipsis, align, NULL);
-  y += range_slot;
 
-  // Art-glass ornament band: the compression point before the status rows.
-  // Skipped on round (no room) and when the clock is shown (its row reclaims
-  // the band's space on the short screens).
+  // Art-glass ornament band (only on compact stacked rectangular screens).
 #if !defined(PBL_ROUND)
-  if (!s_show_clock) draw_ornament(gctx, content.origin.x + content.size.w / 2, y + 5, content.size.w);
+  if (lay.show_ornament)
+    draw_ornament(gctx, content.origin.x + content.size.w / 2, lay.orn_y + 5, content.size.w);
 #endif
-  y += orn_slot;
 
-  // Status rows distribute evenly through the remaining height (down to the
-  // bottom safe edge) so taller screens space them out instead of clustering.
-  const int16_t rows_h = content.origin.y + avail - y;
-  const int16_t pitch = rows_h / n_rows;
-  const int16_t row_h = pitch < 22 ? pitch : 22;
+  if (lay.use_tiles) {
+    char top[24], sub[24];
+    fmt_lock_tile(&st, top, sizeof(top), sub, sizeof(sub));
+    draw_status_tile(gctx, lay.lock_target,
+      PBL_IF_COLOR_ELSE(st.locked ? GColorArmyGreen : GColorChromeYellow, GColorBlack),
+      top, sub,
+      PBL_IF_COLOR_ELSE((st.extra_flags & EXTRA_SENTRY_ON) ? GColorYellow : GColorLightGray, GColorBlack));
 
-  // Doors (lock state + Sentry badge): green when secured, ochre when open.
-  fmt_lock_detail(&st, content.size.w < 120, line, sizeof(line));
-  draw_status_row(gctx, content, y, row_h,
-    PBL_IF_COLOR_ELSE(st.locked ? GColorArmyGreen : GColorChromeYellow, GColorBlack),
-    st.locked, line, f_body);
-  y += pitch;
+    fmt_climate_tile(&st, top, sizeof(top), sub, sizeof(sub));
+    bool defrost = (st.extra_flags & EXTRA_DEFROST_ON) != 0;
+    GColor c_border = PBL_IF_COLOR_ELSE(defrost ? GColorRed : st.climate_on ? GColorOrange : GColorWindsorTan, GColorBlack);
+    GColor c_sub = PBL_IF_COLOR_ELSE(defrost ? GColorRed : st.climate_on ? GColorOrange : GColorLightGray, GColorBlack);
+    draw_status_tile(gctx, lay.climate_target, c_border, top, sub, c_sub);
+  } else {
+    // Doors (lock state + Sentry badge): green when secured, ochre when open.
+    fmt_lock_detail(&st, content.size.w < 120, line, sizeof(line));
+    draw_status_row(gctx, content, lay.lock_target.y, lay.row_h,
+      PBL_IF_COLOR_ELSE(st.locked ? GColorArmyGreen : GColorChromeYellow, GColorBlack),
+      st.locked, line, f_body);
 
-  // Climate (with Defrost indicator): compact format on narrow cards (< 120px)
-  // so the target temp never truncates on 144px watches or chalk.
-  fmt_climate_detail(&st, content.size.w < 120, line, sizeof(line));
-  draw_status_row(gctx, content, y, row_h,
-    PBL_IF_COLOR_ELSE((st.extra_flags & EXTRA_DEFROST_ON) ? GColorRed
-                    : st.climate_on ? GColorOrange : GColorWindsorTan, GColorBlack),
-    st.climate_on || (st.extra_flags & EXTRA_DEFROST_ON), line, f_body);
-  y += pitch;
+    // Climate (with Defrost indicator): compact format on narrow cards (< 120px)
+    fmt_climate_detail(&st, content.size.w < 120, line, sizeof(line));
+    draw_status_row(gctx, content, lay.climate_target.y, lay.row_h,
+      PBL_IF_COLOR_ELSE((st.extra_flags & EXTRA_DEFROST_ON) ? GColorRed
+                      : st.climate_on ? GColorOrange : GColorWindsorTan, GColorBlack),
+      st.climate_on || (st.extra_flags & EXTRA_DEFROST_ON), line, f_body);
+  }
 
   // Footer (small) — rectangular displays only; round has no room. Priority:
   // phone offline -> open door/frunk/trunk/window alert -> charging kW/ETA ->
@@ -714,7 +716,7 @@ static void card_update_proc(Layer *layer, GContext *gctx) {
     graphics_context_set_text_color(gctx, fg);
   }
   graphics_draw_text(gctx, line, fonts_get_system_font(FONT_KEY_GOTHIC_14),
-    GRect(content.origin.x, y, content.size.w, 18),
+    GRect(content.origin.x, lay.footer_y, content.size.w, 18),
     GTextOverflowModeTrailingEllipsis, align, NULL);
 #endif
 }
@@ -971,10 +973,30 @@ static void temp_layer_update_proc(Layer *layer, GContext *gctx) {
     GRect(content.origin.x, cy + (is_large ? 36 : 32), content.size.w, 22),
     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 
-  graphics_context_set_text_color(gctx, dim);
-  graphics_draw_text(gctx, "Hold SEL: Defrost", fonts_get_system_font(FONT_KEY_GOTHIC_14),
-    GRect(content.origin.x, cy + (is_large ? 60 : 54), content.size.w, 18),
-    GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  if (is_large) {
+    GRect pill = GRect(content.origin.x + 8, cy + 58, content.size.w - 16, 26);
+#if defined(PBL_COLOR)
+    graphics_context_set_fill_color(gctx, GColorOxfordBlue);
+    graphics_fill_rect(gctx, pill, 6, GCornersAll);
+    graphics_context_set_stroke_color(gctx, defrost ? GColorRed : GColorDarkGray);
+    graphics_context_set_stroke_width(gctx, 2);
+    graphics_draw_round_rect(gctx, pill, 6);
+    graphics_context_set_text_color(gctx, defrost ? GColorRed : GColorWhite);
+#else
+    graphics_context_set_stroke_color(gctx, GColorBlack);
+    graphics_draw_round_rect(gctx, pill, 6);
+    graphics_context_set_text_color(gctx, GColorBlack);
+#endif
+    graphics_draw_text(gctx, defrost ? "Defrost: ON" : "Max Defrost",
+      fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+      GRect(pill.origin.x + 4, pill.origin.y + 4, pill.size.w - 8, 18),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  } else {
+    graphics_context_set_text_color(gctx, dim);
+    graphics_draw_text(gctx, "Hold SEL: Defrost", fonts_get_system_font(FONT_KEY_GOTHIC_14),
+      GRect(content.origin.x, cy + 54, content.size.w, 18),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  }
 }
 
 static void temp_step(int delta) {
@@ -997,12 +1019,16 @@ static void temp_select_click(ClickRecognizerRef rec, void *ctx) {
   trigger_climate_toggle();
 }
 
-static void temp_select_long_click(ClickRecognizerRef rec, void *ctx) {
-  haptic_tap();
+static void trigger_defrost_toggle(void) {
   VehicleState st = current_state();
   bool turn_on = (st.extra_flags & EXTRA_DEFROST_ON) == 0;
   send_command((TeslaCommand)defrost_toggle_cmd(&st), 0);
   show_toast(turn_on ? "Defrost on…" : "Defrost off…", 0, false, true);
+}
+
+static void temp_select_long_click(ClickRecognizerRef rec, void *ctx) {
+  haptic_tap();
+  trigger_defrost_toggle();
 }
 
 static void temp_click_config(void *ctx) {
@@ -1063,6 +1089,9 @@ static void hold_tick_cb(void *ctx) {
   s_hold_pct += 10;
   if (s_hold_pct >= 100) {
     s_hold_pct = 0;
+#if PBL_API_EXISTS(touch_service_subscribe)
+    s_hold_touch_active = false;
+#endif
     vibes_double_pulse();
     light_enable_interaction();
     TeslaCommand cmd = s_hold_cmd;
@@ -1078,7 +1107,7 @@ static void hold_tick_cb(void *ctx) {
   s_hold_timer = app_timer_register(90, hold_tick_cb, NULL);
 }
 
-static void hold_select_down(ClickRecognizerRef rec, void *ctx) {
+static void hold_begin(void) {
   haptic_tap();
   s_hold_pct = 10;
   if (s_hold_layer) layer_mark_dirty(s_hold_layer);
@@ -1086,12 +1115,20 @@ static void hold_select_down(ClickRecognizerRef rec, void *ctx) {
   s_hold_timer = app_timer_register(90, hold_tick_cb, NULL);
 }
 
-static void hold_select_up(ClickRecognizerRef rec, void *ctx) {
+static void hold_cancel(void) {
   cancel_hold_timer();
   if (s_hold_pct > 0 && s_hold_pct < 100) {
     s_hold_pct = 0;
     if (s_hold_layer) layer_mark_dirty(s_hold_layer);
   }
+}
+
+static void hold_select_down(ClickRecognizerRef rec, void *ctx) {
+  hold_begin();
+}
+
+static void hold_select_up(ClickRecognizerRef rec, void *ctx) {
+  hold_cancel();
 }
 
 static void hold_click_config(void *ctx) {
@@ -1143,9 +1180,15 @@ static void hold_layer_update_proc(Layer *layer, GContext *gctx) {
     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 
   graphics_context_set_text_color(gctx, PBL_IF_COLOR_ELSE(GColorLightGray, GColorBlack));
+#if PBL_API_EXISTS(touch_service_subscribe)
+  graphics_draw_text(gctx, "Hold ring or SEL", fonts_get_system_font(FONT_KEY_GOTHIC_14),
+    GRect(8, cy + diam / 2 + 24, b.size.w - 16, 18),
+    GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+#else
   graphics_draw_text(gctx, "Hold SEL · BACK cancels", fonts_get_system_font(FONT_KEY_GOTHIC_14),
     GRect(8, cy + diam / 2 + 24, b.size.w - 16, 18),
     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+#endif
 }
 
 static void hold_window_load(Window *w) {
@@ -1162,6 +1205,9 @@ static void hold_window_load(Window *w) {
 static void hold_window_unload(Window *w) {
   cancel_hold_timer();
   s_hold_pct = 0;
+#if PBL_API_EXISTS(touch_service_subscribe)
+  s_hold_touch_active = false;
+#endif
   layer_destroy(s_hold_layer);
   s_hold_layer = NULL;
 }
@@ -1565,20 +1611,51 @@ static void quick_fallback_cb(void *ctx) {
 #if PBL_API_EXISTS(touch_service_subscribe)
 static void touch_handler(const TouchEvent *event, void *context) {
   if (!event) return;
+  Window *top = window_stack_get_top_window();
+
   if (event->type == TouchEvent_Touchdown) {
+    if (top == s_hold_window) {
+      GRect b = layer_get_bounds(window_get_root_layer(s_hold_window));
+      int dx = event->x - b.size.w / 2;
+      int dy = event->y - b.size.h / 2;
+      if (dx >= -64 && dx <= 64 && dy >= -64 && dy <= 64) {
+        s_hold_touch_active = true;
+        hold_begin();
+      }
+      return;
+    }
     s_touch_down = true;
     s_touch_x = event->x;
     s_touch_y = event->y;
     return;
   }
-  if (event->type != TouchEvent_Liftoff || !s_touch_down) return;
+
+  if (event->type == TouchEvent_PositionUpdate) {
+    if (s_hold_touch_active && top == s_hold_window) {
+      GRect b = layer_get_bounds(window_get_root_layer(s_hold_window));
+      int dx = event->x - b.size.w / 2;
+      int dy = event->y - b.size.h / 2;
+      if (dx < -72 || dx > 72 || dy < -72 || dy > 72) {
+        s_hold_touch_active = false;
+        hold_cancel();
+      }
+    }
+    return;
+  }
+
+  if (event->type != TouchEvent_Liftoff) return;
+  if (s_hold_touch_active) {
+    s_hold_touch_active = false;
+    hold_cancel();
+    return;
+  }
+  if (!s_touch_down) return;
   s_touch_down = false;
 
   int dx = event->x - s_touch_x;
   int dy = event->y - s_touch_y;
   if (dx < -20 || dx > 20 || dy < -20 || dy > 20) return;
 
-  Window *top = window_stack_get_top_window();
   if (top == s_main_window) {
     GRect b = layer_get_bounds(window_get_root_layer(s_main_window));
     TouchZone z = hit_test_main_card(event->x, event->y, b.size.w, b.size.h,
@@ -1617,10 +1694,24 @@ static void touch_handler(const TouchEvent *event, void *context) {
     }
   } else if (top == s_temp_window) {
     GRect b = layer_get_bounds(window_get_root_layer(s_temp_window));
-    if (event->x >= b.size.w - AB_WIDTH) {
-      if (event->y < b.size.h / 3)            temp_step(+1);
-      else if (event->y < (2 * b.size.h) / 3) { haptic_tap(); trigger_climate_toggle(); }
-      else                                    temp_step(-1);
+    TempTouchZone tz = hit_test_temp_window(event->x, event->y, b.size.w, b.size.h, AB_WIDTH);
+    switch (tz) {
+      case TEMP_TOUCH_UP:
+        temp_step(+1);
+        break;
+      case TEMP_TOUCH_AC:
+        haptic_tap();
+        trigger_climate_toggle();
+        break;
+      case TEMP_TOUCH_DOWN:
+        temp_step(-1);
+        break;
+      case TEMP_TOUCH_DEFROST:
+        haptic_tap();
+        trigger_defrost_toggle();
+        break;
+      default:
+        break;
     }
   }
 }
