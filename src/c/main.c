@@ -459,6 +459,70 @@ static GColor battery_arc_color(int battery) {
 }
 #endif
 
+#if defined(PBL_ROUND)
+// Outer-bezel battery bar for round watches: hugs the circular rim along the
+// unobstructed arc from 146° (bottom-right) clockwise through bottom, left,
+// and top to 34° (top-right), leaving the right action bar completely clear.
+static void draw_round_bezel_gauge(GContext *gctx, GRect full_bounds, GRect hero_box,
+                                   const VehicleState *st, int pct) {
+  if (pct < 0) pct = 0;
+  if (pct > 100) pct = 100;
+  const uint16_t thick = (full_bounds.size.w >= 240) ? 9 : 7;
+  GRect rim = GRect(2, 2, full_bounds.size.w - 4, full_bounds.size.h - 4);
+  const int32_t start = DEG_TO_TRIGANGLE(146);
+  const int32_t span = DEG_TO_TRIGANGLE(248);
+  const int32_t fill_end = start + (int32_t)((int64_t)span * pct / 100);
+  const int32_t lim_ang = (st->charge_limit > 0 && st->charge_limit <= 100)
+    ? (start + (int32_t)((int64_t)span * st->charge_limit / 100)) : -1;
+
+#if defined(PBL_COLOR)
+  const bool charging = (st->charging == CHARGE_CHARGING);
+  graphics_context_set_fill_color(gctx, GColorDarkGray);
+  graphics_fill_radial(gctx, rim, GOvalScaleModeFitCircle, thick, start, start + span);
+  if (charging && lim_ang > fill_end) {
+    graphics_context_set_fill_color(gctx, GColorMintGreen);
+    graphics_fill_radial(gctx, rim, GOvalScaleModeFitCircle, thick, fill_end, lim_ang);
+  }
+  graphics_context_set_fill_color(gctx, battery_arc_color(st->battery));
+  if (pct > 0) {
+    graphics_fill_radial(gctx, rim, GOvalScaleModeFitCircle, thick, start, fill_end);
+  }
+#else
+  graphics_context_set_fill_color(gctx, GColorBlack);
+  graphics_fill_radial(gctx, rim, GOvalScaleModeFitCircle, 2, start, start + span);
+  if (pct > 0) {
+    graphics_fill_radial(gctx, rim, GOvalScaleModeFitCircle, thick, start, fill_end);
+  }
+#endif
+
+  if (lim_ang >= 0 && st->charge_limit < 100) {
+    const int32_t tickw = DEG_TO_TRIGANGLE(2);
+    graphics_context_set_fill_color(gctx, PBL_IF_COLOR_ELSE(GColorWhite, GColorBlack));
+    graphics_fill_radial(gctx, rim, GOvalScaleModeFitCircle, thick + 4,
+                         lim_ang - tickw, lim_ang + tickw);
+  }
+
+  graphics_context_set_text_color(gctx, PBL_IF_COLOR_ELSE(GColorWhite, GColorBlack));
+  int16_t num_h;
+  GFont f_num;
+  if (st->battery < 0) {
+    f_num = fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD);
+    num_h = 30;
+  } else if (full_bounds.size.w >= 240) {
+    f_num = fonts_get_system_font(FONT_KEY_LECO_42_NUMBERS);
+    num_h = 42;
+  } else {
+    f_num = fonts_get_system_font(FONT_KEY_LECO_38_BOLD_NUMBERS);
+    num_h = 38;
+  }
+  char buf[16];
+  fmt_battery_num(st, buf, sizeof(buf));
+  graphics_draw_text(gctx, buf, f_num,
+    GRect(hero_box.origin.x, hero_box.origin.y + (hero_box.size.h - num_h) / 2 - 2,
+          hero_box.size.w, num_h),
+    GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+}
+#else
 // Circular battery gauge: a ring whose filled arc tracks the charge level, with
 // the charge percentage as a big geometric (LECO) number centered inside. The
 // arc sweeps clockwise from 12 o'clock (graphics_fill_radial's 0 angle). `pct`
@@ -528,6 +592,7 @@ static void draw_battery_gauge(GContext *gctx, GRect box, const VehicleState *st
     GRect(box.origin.x, box.origin.y + (box.size.h - num_h) / 2 - 4, box.size.w, num_h),
     GTextOverflowModeFill, GTextAlignmentCenter, NULL);
 }
+#endif
 
 // Art-glass ornament: a thin "prairie rule" with three ascending stepped
 // squares centered on it — Wright's Tree-of-Life motif abstracted into a few
@@ -657,9 +722,13 @@ static void card_update_proc(Layer *layer, GContext *gctx) {
     GRect(content.origin.x, lay.name_y, content.size.w, 28),
     GTextOverflowModeTrailingEllipsis, align, NULL);
 
-  // Battery hero: a bold ring, centered in the card width.
+  // Battery hero: outer-bezel arc on round watches, bold inner ring on rect.
   GRect gauge = GRect(lay.gauge.x, lay.gauge.y, lay.gauge.w, lay.gauge.h);
+#if defined(PBL_ROUND)
+  draw_round_bezel_gauge(gctx, b, gauge, &st, s_anim_pct);
+#else
   draw_battery_gauge(gctx, gauge, &st, s_anim_pct);
+#endif
 
   // Range, just beneath the ring.
   graphics_context_set_text_color(gctx, fg);
@@ -704,30 +773,30 @@ static void card_update_proc(Layer *layer, GContext *gctx) {
       st.climate_on || (st.extra_flags & EXTRA_DEFROST_ON), line, f_row);
   }
 
-  // Footer (small) — rectangular displays only; round has no room. Priority:
+  // Footer (small) — rectangular displays and large round (gabbro). Priority:
   // phone offline -> open door/frunk/trunk/window alert -> charging kW/ETA ->
   // awake state + freshness age.
-#if !defined(PBL_ROUND)
-  char alert_buf[24];
-  fmt_open_alert(st.extra_flags, alert_buf, sizeof(alert_buf));
-  if (!s_connected) {
-    snprintf(line, sizeof(line), "Phone offline");
-    graphics_context_set_text_color(gctx, PBL_IF_COLOR_ELSE(GColorChromeYellow, GColorBlack));
-  } else if (alert_buf[0]) {
-    snprintf(line, sizeof(line), "! %s", alert_buf);
-    graphics_context_set_text_color(gctx, PBL_IF_COLOR_ELSE(GColorRed, GColorBlack));
-  } else if (charge_show_status(&st)) {
-    fmt_charge_detail(&st, line, sizeof(line));
-    graphics_context_set_text_color(gctx,
-      PBL_IF_COLOR_ELSE(st.charging == CHARGE_CHARGING ? GColorGreen : fg, GColorBlack));
-  } else {
-    fmt_footer_line(&st, current_age_sec(), line, sizeof(line));
-    graphics_context_set_text_color(gctx, fg);
+  if (!PBL_IF_ROUND_ELSE(true, false) || lay.use_tiles) {
+    char alert_buf[24];
+    fmt_open_alert(st.extra_flags, alert_buf, sizeof(alert_buf));
+    if (!s_connected) {
+      snprintf(line, sizeof(line), "Phone offline");
+      graphics_context_set_text_color(gctx, PBL_IF_COLOR_ELSE(GColorChromeYellow, GColorBlack));
+    } else if (alert_buf[0]) {
+      snprintf(line, sizeof(line), "! %s", alert_buf);
+      graphics_context_set_text_color(gctx, PBL_IF_COLOR_ELSE(GColorRed, GColorBlack));
+    } else if (charge_show_status(&st)) {
+      fmt_charge_detail(&st, line, sizeof(line));
+      graphics_context_set_text_color(gctx,
+        PBL_IF_COLOR_ELSE(st.charging == CHARGE_CHARGING ? GColorGreen : fg, GColorBlack));
+    } else {
+      fmt_footer_line(&st, current_age_sec(), line, sizeof(line));
+      graphics_context_set_text_color(gctx, fg);
+    }
+    graphics_draw_text(gctx, line, fonts_get_system_font(FONT_KEY_GOTHIC_14),
+      GRect(content.origin.x, lay.footer_y, content.size.w, 18),
+      GTextOverflowModeTrailingEllipsis, align, NULL);
   }
-  graphics_draw_text(gctx, line, fonts_get_system_font(FONT_KEY_GOTHIC_14),
-    GRect(content.origin.x, lay.footer_y, content.size.w, 18),
-    GTextOverflowModeTrailingEllipsis, align, NULL);
-#endif
 }
 
 // ---------------------------------------------------------------------------

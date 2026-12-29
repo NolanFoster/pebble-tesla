@@ -118,26 +118,75 @@ CardLayout compute_card_layout(int w, int h, int ab_w, bool show_clock, bool is_
   CardLayout lay;
   memset(&lay, 0, sizeof(lay));
 
-  int content_x = is_round ? (w >= 240 ? 18 : 10) : 6;
-  int content_w = is_round ? (w - ab_w - 4 - content_x) : (w - ab_w - 12);
+  if (is_round) {
+    // Round displays hug the battery gauge arc around the outer bezel so the
+    // center has plenty of vertical breathing room and all 3 side-bar buttons
+    // stay unobstructed.
+    int content_x = (w >= 240) ? 20 : 14;
+    int content_w = w - ab_w - 4 - content_x;
+    lay.content_x = (int16_t)content_x;
+    lay.content_w = (int16_t)content_w;
+    lay.show_ornament = false;
+
+    if (content_w >= 140) {
+      // Gabbro (260x260 round): 2-column pill tiles + compact footer inside
+      // inner bezel radius (130 - 9px arc - 4px gap = 117px).
+      lay.use_tiles = true;
+      int y0 = 20;
+      int clock_slot = show_clock ? 20 : 0;
+      int tiles_h = 46;
+      int tiles_gap = 6;
+      lay.clock_y = (int16_t)y0;
+      lay.name_y = (int16_t)(y0 + clock_slot);
+      lay.gauge = (CardRect){ (int16_t)content_x, (int16_t)(lay.name_y + 28), (int16_t)content_w, 46 };
+      lay.range_y = (int16_t)(lay.gauge.y + lay.gauge.h + 2);
+      int tiles_y = lay.range_y + 24;
+      int tx = 34;
+      int right_edge = w - ab_w - 10;
+      int tile_w = (right_edge - tx - tiles_gap) / 2;
+      lay.lock_target = (CardRect){ (int16_t)tx, (int16_t)tiles_y, (int16_t)tile_w, (int16_t)tiles_h };
+      lay.climate_target = (CardRect){ (int16_t)(tx + tile_w + tiles_gap), (int16_t)tiles_y, (int16_t)tile_w, (int16_t)tiles_h };
+      lay.row_h = (int16_t)tiles_h;
+      lay.footer_y = (int16_t)(tiles_y + tiles_h + 8);
+      return lay;
+    }
+
+    // Chalk (180x180 round): compact stacked rows safely inside inner bezel.
+    lay.use_tiles = false;
+    int y0 = 16;
+    int clock_slot = show_clock ? 18 : 0;
+    lay.clock_y = (int16_t)y0;
+    lay.name_y = (int16_t)(y0 + clock_slot);
+    lay.gauge = (CardRect){ (int16_t)content_x, (int16_t)(lay.name_y + 26), (int16_t)content_w, 38 };
+    lay.range_y = (int16_t)(lay.gauge.y + lay.gauge.h + 2);
+    int rows_top = lay.range_y + 22;
+    int pitch = 18;
+    lay.row_h = (int16_t)pitch;
+    lay.lock_target = (CardRect){ (int16_t)content_x, (int16_t)rows_top, (int16_t)content_w, (int16_t)pitch };
+    lay.climate_target = (CardRect){ (int16_t)content_x, (int16_t)(rows_top + pitch), (int16_t)content_w, (int16_t)pitch };
+    return lay;
+  }
+
+  int content_x = 6;
+  int content_w = w - ab_w - 12;
   lay.content_x = (int16_t)content_x;
   lay.content_w = (int16_t)content_w;
 
   if (content_w >= 140) {
-    // Large touch-capable displays (emery 152px, gabbro 204px): side-by-side
-    // rounded pill tiles give ~73-87 x 44 px horizontal touch targets.
+    // Large touch-capable rectangular displays (emery 152px): side-by-side
+    // rounded pill tiles give ~73 x 44 px horizontal touch targets.
     lay.use_tiles = true;
-    int y0 = is_round ? 18 : 6;
-    int bot = is_round ? 46 : 4;
+    int y0 = 6;
+    int bot = 4;
     int avail = h - bot;
     int clock_slot = show_clock ? 20 : 0;
     int name_slot = 26;
     int range_slot = 18;
     int tiles_h = 44;
     int tiles_gap = 6;
-    int footer_h = is_round ? 0 : 16;
-    int footer_gap = is_round ? 0 : 4;
-    int tiles_y = is_round ? (h - 48 - tiles_h) : (avail - footer_h - footer_gap - tiles_h);
+    int footer_h = 16;
+    int footer_gap = 4;
+    int tiles_y = avail - footer_h - footer_gap - tiles_h;
 
     int diam = tiles_y - tiles_gap - (y0 + clock_slot + name_slot) - 2 - range_slot;
     if (diam > content_w - 8) diam = content_w - 8;
@@ -154,33 +203,29 @@ CardLayout compute_card_layout(int w, int h, int ab_w, bool show_clock, bool is_
     };
     lay.range_y = (int16_t)(lay.gauge.y + lay.gauge.h + 2);
     lay.show_ornament = false;
-    lay.footer_y = is_round ? 0 : (int16_t)(tiles_y + tiles_h + footer_gap);
+    lay.footer_y = (int16_t)(tiles_y + tiles_h + footer_gap);
 
-    int tx = is_round ? 36 : content_x;
-    int right_edge = is_round ? (w - ab_w - 10) : (content_x + content_w);
-    int tw_total = right_edge - tx;
-    int tile_w = (tw_total - tiles_gap) / 2;
-    lay.lock_target = (CardRect){ (int16_t)tx, (int16_t)tiles_y, (int16_t)tile_w, (int16_t)tiles_h };
-    lay.climate_target = (CardRect){ (int16_t)(tx + tile_w + tiles_gap), (int16_t)tiles_y, (int16_t)tile_w, (int16_t)tiles_h };
+    int tile_w = (content_w - tiles_gap) / 2;
+    lay.lock_target = (CardRect){ (int16_t)content_x, (int16_t)tiles_y, (int16_t)tile_w, (int16_t)tiles_h };
+    lay.climate_target = (CardRect){ (int16_t)(content_x + tile_w + tiles_gap), (int16_t)tiles_y, (int16_t)tile_w, (int16_t)tiles_h };
     lay.row_h = (int16_t)tiles_h;
     return lay;
   }
 
-  // Compact non-touch displays (basalt/diorite/flint 96px, chalk 132px).
+  // Compact rectangular displays (basalt/diorite/flint 96px).
   lay.use_tiles = false;
-  int y0 = is_round ? 20 : 6;
-  int bot = is_round ? 20 : 4;
+  int y0 = 6;
+  int bot = 4;
   int avail = h - bot;
   int name_slot = 28;
   int range_slot = 18;
   int clock_slot = show_clock ? 20 : 0;
-  int orn_slot = is_round ? 0 : (show_clock ? 0 : 8);
-  int rows_reserve = is_round ? 34 : 56;
-  int n_rows = is_round ? 2 : 3;
+  int orn_slot = show_clock ? 0 : 8;
+  int rows_reserve = 56;
+  int n_rows = 3;
   int diam = avail - y0 - clock_slot - name_slot - range_slot - orn_slot - rows_reserve;
-  int dmax = is_round ? 96 : 110;
   if (diam > content_w - 8) diam = content_w - 8;
-  if (diam > dmax) diam = dmax;
+  if (diam > 110) diam = 110;
   if (diam < 54) diam = 54;
 
   lay.clock_y = (int16_t)y0;
@@ -193,7 +238,7 @@ CardLayout compute_card_layout(int w, int h, int ab_w, bool show_clock, bool is_
   };
   lay.range_y = (int16_t)(lay.gauge.y + lay.gauge.h + 2);
   lay.orn_y = (int16_t)(lay.range_y + range_slot);
-  lay.show_ornament = (!is_round && !show_clock);
+  lay.show_ornament = !show_clock;
 
   int rows_top = lay.orn_y + orn_slot;
   int pitch = (avail - rows_top) / n_rows;
