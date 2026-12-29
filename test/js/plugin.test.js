@@ -1,14 +1,24 @@
 var fs = require('fs');
 var path = require('path');
 
+var ROOT_PKG_PATH = path.resolve(__dirname, '../../package.json');
 var PLUGIN_PKG_PATH = path.resolve(__dirname, '../../plugin/package.json');
 var PLUGIN = require('../../plugin/src/plugin/index.js');
 
 describe('Manifest v2 Watchface Complications Plugin', function () {
-  test('plugin/package.json declares manifestVersion 2 and matching sources/actions', function () {
+  test('package.json and plugin/package.json declare Internet permission for api.tessie.com', function () {
+    var rootPkg = JSON.parse(fs.readFileSync(ROOT_PKG_PATH, 'utf8'));
     var pkg = JSON.parse(fs.readFileSync(PLUGIN_PKG_PATH, 'utf8'));
-    expect(pkg.manifestVersion).toBe(2);
+    expect(pkg.pebble && pkg.pebble.manifestVersion).toBe(2);
     expect(pkg.pebble && pkg.pebble.plugin).toBeTruthy();
+
+    [rootPkg, pkg].forEach(function (manifest) {
+      var internet = (manifest.pebble.usesPermissions || []).find(function (p) {
+        return p && p.name === 'Internet';
+      });
+      expect(internet).toBeTruthy();
+      expect(internet.parameters.domains).toContain('api.tessie.com');
+    });
 
     var sourceIds = pkg.pebble.plugin.sources.map(function (s) { return s.id; });
     expect(sourceIds).toEqual(['battery', 'range', 'lock_status', 'climate_status', 'charge_status']);
