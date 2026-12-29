@@ -61,8 +61,35 @@ typedef enum {
   TOUCH_ACTION_DOWN   = 6,
 } TouchZone;
 
+typedef struct {
+  int16_t x, y, w, h;
+} CardRect;
+
+typedef struct {
+  bool     use_tiles;
+  CardRect gauge;
+  CardRect lock_target;
+  CardRect climate_target;
+  int16_t  content_x, content_w;
+  int16_t  clock_y, name_y, range_y, orn_y, footer_y;
+  int16_t  row_h;
+  bool     show_ornament;
+} CardLayout;
+
+CardLayout compute_card_layout(int w, int h, int ab_w, bool show_clock, bool is_round);
+
 TouchZone hit_test_main_card(int x, int y, int w, int h, int ab_w,
                              bool show_clock, bool is_round);
+
+typedef enum {
+  TEMP_TOUCH_NONE = 0,
+  TEMP_TOUCH_UP,
+  TEMP_TOUCH_AC,
+  TEMP_TOUCH_DOWN,
+  TEMP_TOUCH_DEFROST,
+} TempTouchZone;
+
+TempTouchZone hit_test_temp_window(int x, int y, int w, int h, int ab_w);
 
 // Safety hold-to-confirm bitmask (sent phone->watch as SAFETY_FLAGS).
 #define SAFETY_CONFIRM_FRUNK  (1 << 0)
@@ -179,6 +206,8 @@ bool        cmd_requires_hold(int cmd, uint8_t safety_flags);
 void        fmt_open_alert(uint8_t extra_flags, char *out, size_t n);
 void        fmt_lock_detail(const VehicleState *s, bool compact, char *out, size_t n);
 void        fmt_climate_detail(const VehicleState *s, bool compact, char *out, size_t n);
+void        fmt_lock_tile(const VehicleState *s, char *top, size_t tn, char *sub, size_t sn);
+void        fmt_climate_tile(const VehicleState *s, char *top, size_t tn, char *sub, size_t sn);
 void        fmt_charge_detail(const VehicleState *s, char *out, size_t n);
 const char *sentry_toggle_label(const VehicleState *s);
 int         sentry_toggle_cmd(const VehicleState *s);

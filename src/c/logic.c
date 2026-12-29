@@ -114,6 +114,101 @@ int controls_row_cmd(ControlsRow row) {
   return CMD_REFRESH;
 }
 
+CardLayout compute_card_layout(int w, int h, int ab_w, bool show_clock, bool is_round) {
+  CardLayout lay;
+  memset(&lay, 0, sizeof(lay));
+
+  int content_x = is_round ? (w >= 240 ? 18 : 10) : 6;
+  int content_w = is_round ? (w - ab_w - 4 - content_x) : (w - ab_w - 12);
+  lay.content_x = (int16_t)content_x;
+  lay.content_w = (int16_t)content_w;
+
+  if (content_w >= 140) {
+    // Large touch-capable displays (emery 152px, gabbro 204px): side-by-side
+    // rounded pill tiles give ~73-87 x 44 px horizontal touch targets.
+    lay.use_tiles = true;
+    int y0 = is_round ? 18 : 6;
+    int bot = is_round ? 46 : 4;
+    int avail = h - bot;
+    int clock_slot = show_clock ? 20 : 0;
+    int name_slot = 26;
+    int range_slot = 18;
+    int tiles_h = 44;
+    int tiles_gap = 6;
+    int footer_h = is_round ? 0 : 16;
+    int footer_gap = is_round ? 0 : 4;
+    int tiles_y = is_round ? (h - 48 - tiles_h) : (avail - footer_h - footer_gap - tiles_h);
+
+    int diam = tiles_y - tiles_gap - (y0 + clock_slot + name_slot) - 2 - range_slot;
+    if (diam > content_w - 8) diam = content_w - 8;
+    if (diam > 96) diam = 96;
+    if (diam < 54) diam = 54;
+
+    lay.clock_y = (int16_t)y0;
+    lay.name_y = (int16_t)(y0 + clock_slot);
+    lay.gauge = (CardRect){
+      (int16_t)(content_x + (content_w - diam) / 2),
+      (int16_t)(y0 + clock_slot + name_slot),
+      (int16_t)diam,
+      (int16_t)diam
+    };
+    lay.range_y = (int16_t)(lay.gauge.y + lay.gauge.h + 2);
+    lay.show_ornament = false;
+    lay.footer_y = is_round ? 0 : (int16_t)(tiles_y + tiles_h + footer_gap);
+
+    int tx = is_round ? 36 : content_x;
+    int right_edge = is_round ? (w - ab_w - 10) : (content_x + content_w);
+    int tw_total = right_edge - tx;
+    int tile_w = (tw_total - tiles_gap) / 2;
+    lay.lock_target = (CardRect){ (int16_t)tx, (int16_t)tiles_y, (int16_t)tile_w, (int16_t)tiles_h };
+    lay.climate_target = (CardRect){ (int16_t)(tx + tile_w + tiles_gap), (int16_t)tiles_y, (int16_t)tile_w, (int16_t)tiles_h };
+    lay.row_h = (int16_t)tiles_h;
+    return lay;
+  }
+
+  // Compact non-touch displays (basalt/diorite/flint 96px, chalk 132px).
+  lay.use_tiles = false;
+  int y0 = is_round ? 20 : 6;
+  int bot = is_round ? 20 : 4;
+  int avail = h - bot;
+  int name_slot = 28;
+  int range_slot = 18;
+  int clock_slot = show_clock ? 20 : 0;
+  int orn_slot = is_round ? 0 : (show_clock ? 0 : 8);
+  int rows_reserve = is_round ? 34 : 56;
+  int n_rows = is_round ? 2 : 3;
+  int diam = avail - y0 - clock_slot - name_slot - range_slot - orn_slot - rows_reserve;
+  int dmax = is_round ? 96 : 110;
+  if (diam > content_w - 8) diam = content_w - 8;
+  if (diam > dmax) diam = dmax;
+  if (diam < 54) diam = 54;
+
+  lay.clock_y = (int16_t)y0;
+  lay.name_y = (int16_t)(y0 + clock_slot);
+  lay.gauge = (CardRect){
+    (int16_t)(content_x + (content_w - diam) / 2),
+    (int16_t)(y0 + clock_slot + name_slot),
+    (int16_t)diam,
+    (int16_t)diam
+  };
+  lay.range_y = (int16_t)(lay.gauge.y + lay.gauge.h + 2);
+  lay.orn_y = (int16_t)(lay.range_y + range_slot);
+  lay.show_ornament = (!is_round && !show_clock);
+
+  int rows_top = lay.orn_y + orn_slot;
+  int pitch = (avail - rows_top) / n_rows;
+  if (pitch < 0) pitch = 0;
+  lay.row_h = (int16_t)(pitch < 22 ? pitch : 22);
+  lay.lock_target = (CardRect){ (int16_t)content_x, (int16_t)rows_top, (int16_t)content_w, (int16_t)pitch };
+  lay.climate_target = (CardRect){ (int16_t)content_x, (int16_t)(rows_top + pitch), (int16_t)content_w, (int16_t)pitch };
+  lay.footer_y = (int16_t)(rows_top + 2 * pitch);
+  return lay;
+}
+
+static bool point_in_rect(int x, int y, CardRect r) {
+  return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+}
+
 TouchZone hit_test_main_card(int x, int y, int w, int h, int ab_w,
                              bool show_clock, bool is_round) {
   if (x < 0 || y < 0 || x >= w || y >= h || w <= ab_w || h <= 0)
@@ -125,33 +220,30 @@ TouchZone hit_test_main_card(int x, int y, int w, int h, int ab_w,
     return TOUCH_ACTION_DOWN;
   }
 
-  int y0 = is_round ? 20 : 6;
-  int bot = is_round ? 20 : 4;
-  int avail = h - bot;
-  int name_slot = 28;
-  int range_slot = 18;
-  int clock_slot = show_clock ? 20 : 0;
-  int orn_slot = is_round ? 0 : (show_clock ? 0 : 8);
-  int rows_reserve = is_round ? 34 : 56;
-  int n_rows = is_round ? 2 : 3;
-  int content_w = is_round ? (w - ab_w - 4 - (w >= 240 ? 18 : 10))
-                           : (w - ab_w - 12);
-  int diam = avail - y0 - clock_slot - name_slot - range_slot - orn_slot - rows_reserve;
-  int dmax = is_round ? 96 : 110;
-  if (diam > content_w - 8) diam = content_w - 8;
-  if (diam > dmax) diam = dmax;
-  if (diam < 54) diam = 54;
-
-  int gauge_top = y0 + clock_slot + name_slot;
-  int rows_top = gauge_top + diam + 2 + range_slot + orn_slot;
-  int pitch = (avail - rows_top) / n_rows;
-
-  if (y >= gauge_top && y < rows_top) return TOUCH_GAUGE;
-  if (pitch > 0) {
-    if (y >= rows_top && y < rows_top + pitch) return TOUCH_LOCK_ROW;
-    if (y >= rows_top + pitch && y < rows_top + 2 * pitch) return TOUCH_CLIMATE_ROW;
-  }
+  CardLayout lay = compute_card_layout(w, h, ab_w, show_clock, is_round);
+  if (point_in_rect(x, y, lay.lock_target))    return TOUCH_LOCK_ROW;
+  if (point_in_rect(x, y, lay.climate_target)) return TOUCH_CLIMATE_ROW;
+  if (y >= lay.gauge.y && y < lay.range_y + 18) return TOUCH_GAUGE;
   return TOUCH_NONE;
+}
+
+TempTouchZone hit_test_temp_window(int x, int y, int w, int h, int ab_w) {
+  if (x < 0 || y < 0 || x >= w || y >= h || w <= ab_w || h <= 0)
+    return TEMP_TOUCH_NONE;
+
+  if (x >= w - ab_w) {
+    if (y < h / 3)       return TEMP_TOUCH_UP;
+    if (y < (2 * h) / 3) return TEMP_TOUCH_AC;
+    return TEMP_TOUCH_DOWN;
+  }
+
+  int cy = h / 2;
+  bool is_large = (h >= 200);
+  if (y >= cy + (is_large ? 30 : 28) && y < cy + (is_large ? 56 : 52))
+    return TEMP_TOUCH_AC;
+  if (y >= cy + (is_large ? 56 : 52) && y < cy + (is_large ? 90 : 78))
+    return TEMP_TOUCH_DEFROST;
+  return TEMP_TOUCH_NONE;
 }
 
 int clamp_display_temp(int temp, bool use_f) {
@@ -193,6 +285,21 @@ void fmt_climate_detail(const VehicleState *s, bool compact, char *out, size_t n
   } else {
     fmt_climate_subtitle(s, out, n);
   }
+}
+
+void fmt_lock_tile(const VehicleState *s, char *top, size_t tn, char *sub, size_t sn) {
+  snprintf(top, tn, "%s", s->locked ? "Locked" : "Unlocked");
+  snprintf(sub, sn, "%s", (s->extra_flags & EXTRA_SENTRY_ON) ? "Sentry" : "Doors");
+}
+
+void fmt_climate_tile(const VehicleState *s, char *top, size_t tn, char *sub, size_t sn) {
+  bool defrost = (s->extra_flags & EXTRA_DEFROST_ON) != 0;
+  if (s->climate_on || defrost) {
+    snprintf(top, tn, "%d°→%d°", s->inside_temp, s->target_temp);
+  } else {
+    snprintf(top, tn, "%d°", s->inside_temp);
+  }
+  snprintf(sub, sn, "%s", defrost ? "Defrost" : s->climate_on ? "AC On" : "AC Off");
 }
 
 void fmt_charge_detail(const VehicleState *s, char *out, size_t n) {
