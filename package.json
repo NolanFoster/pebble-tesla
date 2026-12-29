@@ -51,7 +51,9 @@
       "SAFETY_FLAGS",
       "EXTRA_FLAGS",
       "CHARGE_KW",
-      "OUTSIDE_TEMP"
+      "OUTSIDE_TEMP",
+      "QUICK_ACTION",
+      "VOICE_TEXT"
     ],
     "resources": {
       "media": [

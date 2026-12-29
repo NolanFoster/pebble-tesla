@@ -38,7 +38,31 @@ typedef enum {
   CMD_CLOSE_WINDOWS = 21,
   CMD_FLASH_LIGHTS  = 22,
   CMD_HONK_HORN     = 23,
+  CMD_VOICE         = 24,
 } TeslaCommand;
+
+// Quick Launch instant action (sent phone->watch as QUICK_ACTION).
+typedef enum {
+  QUICK_OPEN           = 0,
+  QUICK_TOGGLE_CLIMATE = 1,
+  QUICK_LOCK           = 2,
+  QUICK_OPEN_TEMP      = 3,
+  QUICK_DEFROST        = 4,
+} QuickLaunchAction;
+
+// Main card touch hit-test zones (used on TouchService-capable watches).
+typedef enum {
+  TOUCH_NONE          = 0,
+  TOUCH_GAUGE         = 1,
+  TOUCH_LOCK_ROW      = 2,
+  TOUCH_CLIMATE_ROW   = 3,
+  TOUCH_ACTION_UP     = 4,
+  TOUCH_ACTION_SELECT = 5,
+  TOUCH_ACTION_DOWN   = 6,
+} TouchZone;
+
+TouchZone hit_test_main_card(int x, int y, int w, int h, int ab_w,
+                             bool show_clock, bool is_round);
 
 // Safety hold-to-confirm bitmask (sent phone->watch as SAFETY_FLAGS).
 #define SAFETY_CONFIRM_FRUNK  (1 << 0)
@@ -133,6 +157,7 @@ typedef enum {
   CTRL_ROW_WINDOWS,      // vent / close windows
   CTRL_ROW_FLASH,        // flash lights
   CTRL_ROW_HONK,         // honk horn
+  CTRL_ROW_VOICE,        // start dictation voice command
 } ControlsRow;
 #define CONTROLS_MAX_ROWS 10
 #define CONTROLS_NUM_SECTIONS 4

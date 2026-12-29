@@ -26,6 +26,8 @@
 #define KEY_EXTRA_FLAGS  MESSAGE_KEY_EXTRA_FLAGS
 #define KEY_CHARGE_KW    MESSAGE_KEY_CHARGE_KW
 #define KEY_OUTSIDE_TEMP MESSAGE_KEY_OUTSIDE_TEMP
+#define KEY_QUICK_ACTION MESSAGE_KEY_QUICK_ACTION
+#define KEY_VOICE_TEXT   MESSAGE_KEY_VOICE_TEXT
 
 // ---- Command codes (TeslaCommand enum) come from logic.h ----
 
@@ -47,6 +49,7 @@ static bool     s_dist_km     = false;           // render range in km (else mil
 static bool     s_use_f       = false;           // display temps in °F (else °C)
 static uint8_t  s_safety_flags = SAFETY_DEFAULT; // SAFETY_CONFIRM_* bitmask
 static uint8_t  s_extra_flags = 0;               // EXTRA_* bitmask
+static uint8_t  s_quick_action = QUICK_OPEN;     // QuickLaunchAction setting
 static bool     s_show_clock  = true;            // show the current time atop the card
 static bool     s_connected   = true;            // phone (PebbleKit JS) reachable
 static time_t   s_last_updated = 0;              // epoch seconds of last state sync
@@ -116,8 +119,30 @@ static int          s_anim_pct  = -1;    // value the gauge currently renders (-
 static int          s_anim_from = 0;
 static int          s_anim_to   = 0;
 
+// Quick Launch pending action state (cancelled by manual input or executed on
+// first state sync / fallback timer).
+static QuickLaunchAction s_quick_pending = QUICK_OPEN;
+static AppTimer         *s_quick_timer   = NULL;
+
+#if defined(PBL_MICROPHONE)
+static DictationSession *s_dictation = NULL;
+#endif
+
+#if PBL_API_EXISTS(touch_service_subscribe)
+static bool    s_touch_subscribed = false;
+static bool    s_touch_down       = false;
+static int16_t s_touch_x          = 0;
+static int16_t s_touch_y          = 0;
+#endif
+
 // Forward decls
 static void send_command(TeslaCommand cmd, int arg);
+static void send_voice_command(const char *text);
+static void start_voice_command(void);
+static void trigger_lock_toggle(void);
+static void trigger_climate_toggle(void);
+static void temp_step(int delta);
+static void cancel_quick_action(void);
 static void update_action_bar_icons(void);
 static void push_controls_window(void);
 static void push_temp_window(void);
@@ -306,7 +331,7 @@ static VehicleState current_state(void) {
 // invalidates an old layout rather than reading it back wrong.
 // ---------------------------------------------------------------------------
 #define PERSIST_KEY_STATE   1
-#define PERSIST_VERSION      6   // bump when the struct layout changes
+#define PERSIST_VERSION      7   // bump when the struct layout changes
 
 typedef struct {
   int32_t version;
@@ -314,7 +339,7 @@ typedef struct {
   int32_t charging, charge_limit, charge_eta, charge_kw, outside_temp;
   int32_t updated_at;
   uint8_t locked, climate_on, online, dist_km, show_clock;
-  uint8_t use_f, safety_flags, extra_flags;
+  uint8_t use_f, safety_flags, extra_flags, quick_action;
   char    name[100];
 } PersistState;
 
@@ -330,6 +355,7 @@ static void save_state(void) {
     .locked = s_locked, .climate_on = s_climate_on, .online = s_online,
     .dist_km = s_dist_km, .show_clock = s_show_clock,
     .use_f = s_use_f, .safety_flags = s_safety_flags, .extra_flags = s_extra_flags,
+    .quick_action = s_quick_action,
   };
   strncpy(p.name, s_name, sizeof(p.name) - 1);
   p.name[sizeof(p.name) - 1] = '\0';
@@ -352,6 +378,7 @@ static bool load_state(void) {
   s_locked = p.locked; s_climate_on = p.climate_on; s_online = p.online;
   s_dist_km = p.dist_km; s_show_clock = p.show_clock;
   s_use_f = p.use_f; s_safety_flags = p.safety_flags; s_extra_flags = p.extra_flags;
+  s_quick_action = (p.quick_action <= QUICK_DEFROST) ? p.quick_action : QUICK_OPEN;
   strncpy(s_name, p.name, sizeof(s_name) - 1);
   s_name[sizeof(s_name) - 1] = '\0';
   s_anim_pct = s_battery;   // snap the gauge to the cached level (no sweep-up)
@@ -726,8 +753,7 @@ static void action_bar_update_proc(Layer *layer, GContext *ctx) {
   }
 }
 
-static void ab_up_click(ClickRecognizerRef rec, void *ctx) {
-  haptic_tap();
+static void trigger_lock_toggle(void) {
   VehicleState st = current_state();
   int cmd = lock_toggle_cmd(&st);
   if (cmd_requires_hold(cmd, s_safety_flags)) {
@@ -738,28 +764,52 @@ static void ab_up_click(ClickRecognizerRef rec, void *ctx) {
   show_toast(s_locked ? "Unlocking…" : "Locking…", 0, false, true);
 }
 
-static void ab_down_click(ClickRecognizerRef rec, void *ctx) {
-  haptic_tap();
+static void trigger_climate_toggle(void) {
   VehicleState st = current_state();
-  send_command(climate_toggle_cmd(&st), 0);
+  send_command((TeslaCommand)climate_toggle_cmd(&st), 0);
   show_toast(s_climate_on ? "Climate off…" : "Climate on…", 0, false, true);
 }
 
+static void ab_up_click(ClickRecognizerRef rec, void *ctx) {
+  cancel_quick_action();
+  haptic_tap();
+  trigger_lock_toggle();
+}
+
+static void ab_down_click(ClickRecognizerRef rec, void *ctx) {
+  cancel_quick_action();
+  haptic_tap();
+  trigger_climate_toggle();
+}
+
 static void ab_down_long_click(ClickRecognizerRef rec, void *ctx) {
+  cancel_quick_action();
   haptic_tap();
   push_temp_window();
 }
 
 static void ab_select_click(ClickRecognizerRef rec, void *ctx) {
+  cancel_quick_action();
   haptic_tap();
   push_controls_window();
 }
+
+#if defined(PBL_MICROPHONE)
+static void ab_select_long_click(ClickRecognizerRef rec, void *ctx) {
+  cancel_quick_action();
+  haptic_tap();
+  start_voice_command();
+}
+#endif
 
 static void action_bar_click_config(void *ctx) {
   window_single_click_subscribe(BUTTON_ID_UP,     ab_up_click);
   window_single_click_subscribe(BUTTON_ID_SELECT, ab_select_click);
   window_single_click_subscribe(BUTTON_ID_DOWN,   ab_down_click);
   window_long_click_subscribe(BUTTON_ID_DOWN, 500, ab_down_long_click, NULL);
+#if defined(PBL_MICROPHONE)
+  window_long_click_subscribe(BUTTON_ID_SELECT, 500, ab_select_long_click, NULL);
+#endif
 }
 
 // Refresh the up/down glyphs to mirror the current lock/climate state. On a
@@ -927,25 +977,24 @@ static void temp_layer_update_proc(Layer *layer, GContext *gctx) {
     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 }
 
-static void temp_up_click(ClickRecognizerRef rec, void *ctx) {
+static void temp_step(int delta) {
   haptic_tap();
-  s_stepper_temp = clamp_display_temp(s_stepper_temp + 1, s_use_f);
+  s_stepper_temp = clamp_display_temp(s_stepper_temp + delta, s_use_f);
   schedule_temp_send();
   if (s_temp_layer) layer_mark_dirty(s_temp_layer);
 }
 
+static void temp_up_click(ClickRecognizerRef rec, void *ctx) {
+  temp_step(+1);
+}
+
 static void temp_down_click(ClickRecognizerRef rec, void *ctx) {
-  haptic_tap();
-  s_stepper_temp = clamp_display_temp(s_stepper_temp - 1, s_use_f);
-  schedule_temp_send();
-  if (s_temp_layer) layer_mark_dirty(s_temp_layer);
+  temp_step(-1);
 }
 
 static void temp_select_click(ClickRecognizerRef rec, void *ctx) {
   haptic_tap();
-  VehicleState st = current_state();
-  send_command((TeslaCommand)climate_toggle_cmd(&st), 0);
-  show_toast(s_climate_on ? "Climate off…" : "Climate on…", 0, false, true);
+  trigger_climate_toggle();
 }
 
 static void temp_select_long_click(ClickRecognizerRef rec, void *ctx) {
@@ -1187,6 +1236,7 @@ static GBitmap *mc_icon(ControlsRow row, bool dark) {
     case CTRL_ROW_WINDOWS:     return NULL;
     case CTRL_ROW_FLASH:       return NULL;
     case CTRL_ROW_HONK:        return NULL;
+    case CTRL_ROW_VOICE:       return NULL;
   }
   return NULL;
 }
@@ -1264,6 +1314,9 @@ static void mc_draw_row(GContext *gctx, const Layer *cell, MenuIndex *idx, void 
       fmt_footer_line(&st, current_age_sec(), sub_buf, sizeof(sub_buf));
       sub = sub_buf;
       break;
+    case CTRL_ROW_VOICE:
+      sub = "Speak a command";
+      break;
     default:
       break;
   }
@@ -1289,6 +1342,7 @@ static const char *mc_status(ControlsRow row) {
     case CTRL_ROW_WINDOWS:     return "Windows…";
     case CTRL_ROW_FLASH:       return "Flashing…";
     case CTRL_ROW_HONK:        return "Honking…";
+    case CTRL_ROW_VOICE:       return "Voice…";
   }
   return "…";
 }
@@ -1303,6 +1357,10 @@ static void mc_select(MenuLayer *ml, MenuIndex *idx, void *ctx) {
 
   if (row == CTRL_ROW_SET_TEMP) {
     push_temp_window();
+    return;
+  }
+  if (row == CTRL_ROW_VOICE) {
+    start_voice_command();
     return;
   }
   if (row == CTRL_ROW_FRUNK && cmd_requires_hold(CMD_FRUNK, s_safety_flags)) {
@@ -1411,6 +1469,163 @@ static void send_command(TeslaCommand cmd, int arg) {
   app_message_outbox_send();
 }
 
+static void send_voice_command(const char *text) {
+  if (!text || !text[0]) return;
+  DictionaryIterator *it;
+  AppMessageResult r = app_message_outbox_begin(&it);
+  if (r != APP_MSG_OK) {
+    vibes_long_pulse();
+    light_enable_interaction();
+    show_toast("Phone busy", 1800, true, false);
+    return;
+  }
+  int32_t cmd_val = (int32_t)CMD_VOICE;
+  dict_write_int(it, KEY_CMD, &cmd_val, sizeof(cmd_val), true);
+  dict_write_cstring(it, KEY_VOICE_TEXT, text);
+  app_message_outbox_send();
+}
+
+// ---------------------------------------------------------------------------
+// Voice Dictation (Quick Commands)
+// ---------------------------------------------------------------------------
+#if defined(PBL_MICROPHONE)
+static void dictation_cb(DictationSession *session, DictationSessionStatus status,
+                         char *transcription, void *ctx) {
+  if (status == DictationSessionStatusSuccess && transcription && transcription[0]) {
+    send_voice_command(transcription);
+    show_toast("Running voice…", 0, false, true);
+    return;
+  }
+  if (status == DictationSessionStatusFailureTranscriptionRejected ||
+      status == DictationSessionStatusFailureTranscriptionRejectedWithError) {
+    return;
+  }
+  vibes_long_pulse();
+  light_enable_interaction();
+  show_toast(status == DictationSessionStatusFailureNoSpeechDetected
+               ? "No speech" : "Voice failed", 1800, true, false);
+}
+
+static void start_voice_command(void) {
+  if (!s_dictation) {
+    s_dictation = dictation_session_create(96, dictation_cb, NULL);
+    if (!s_dictation) {
+      show_toast("Voice unavailable", 1800, true, false);
+      return;
+    }
+  }
+  dictation_session_start(s_dictation);
+}
+#else
+static void start_voice_command(void) {
+  show_toast("No microphone", 1800, true, false);
+}
+#endif
+
+// ---------------------------------------------------------------------------
+// Quick Launch instant action
+// ---------------------------------------------------------------------------
+static void cancel_quick_action(void) {
+  s_quick_pending = QUICK_OPEN;
+  if (s_quick_timer) {
+    app_timer_cancel(s_quick_timer);
+    s_quick_timer = NULL;
+  }
+}
+
+static void execute_quick_action(QuickLaunchAction act) {
+  switch (act) {
+    case QUICK_TOGGLE_CLIMATE:
+      trigger_climate_toggle();
+      break;
+    case QUICK_LOCK:
+      send_command(CMD_LOCK, 0);
+      show_toast("Locking…", 0, false, true);
+      break;
+    case QUICK_DEFROST:
+      send_command(CMD_DEFROST_ON, 0);
+      show_toast("Defrost on…", 0, false, true);
+      break;
+    default:
+      break;
+  }
+}
+
+static void quick_fallback_cb(void *ctx) {
+  s_quick_timer = NULL;
+  if (s_quick_pending == QUICK_OPEN) return;
+  QuickLaunchAction act = s_quick_pending;
+  s_quick_pending = QUICK_OPEN;
+  execute_quick_action(act);
+}
+
+// ---------------------------------------------------------------------------
+// TouchService direct tap zones (SDK 4.9+ touch-capable watches)
+// ---------------------------------------------------------------------------
+#if PBL_API_EXISTS(touch_service_subscribe)
+static void touch_handler(const TouchEvent *event, void *context) {
+  if (!event) return;
+  if (event->type == TouchEvent_Touchdown) {
+    s_touch_down = true;
+    s_touch_x = event->x;
+    s_touch_y = event->y;
+    return;
+  }
+  if (event->type != TouchEvent_Liftoff || !s_touch_down) return;
+  s_touch_down = false;
+
+  int dx = event->x - s_touch_x;
+  int dy = event->y - s_touch_y;
+  if (dx < -20 || dx > 20 || dy < -20 || dy > 20) return;
+
+  Window *top = window_stack_get_top_window();
+  if (top == s_main_window) {
+    GRect b = layer_get_bounds(window_get_root_layer(s_main_window));
+    TouchZone z = hit_test_main_card(event->x, event->y, b.size.w, b.size.h,
+                                     AB_WIDTH, s_show_clock,
+                                     PBL_IF_ROUND_ELSE(true, false));
+    switch (z) {
+      case TOUCH_LOCK_ROW:
+      case TOUCH_ACTION_UP:
+        cancel_quick_action();
+        haptic_tap();
+        trigger_lock_toggle();
+        break;
+      case TOUCH_ACTION_SELECT:
+        cancel_quick_action();
+        haptic_tap();
+        push_controls_window();
+        break;
+      case TOUCH_ACTION_DOWN:
+        cancel_quick_action();
+        haptic_tap();
+        trigger_climate_toggle();
+        break;
+      case TOUCH_CLIMATE_ROW:
+        cancel_quick_action();
+        haptic_tap();
+        push_temp_window();
+        break;
+      case TOUCH_GAUGE:
+        cancel_quick_action();
+        haptic_tap();
+        send_command(CMD_REFRESH, 0);
+        show_toast("Refreshing…", 0, false, true);
+        break;
+      default:
+        break;
+    }
+  } else if (top == s_temp_window) {
+    GRect b = layer_get_bounds(window_get_root_layer(s_temp_window));
+    if (event->x >= b.size.w - AB_WIDTH) {
+      if (event->y < b.size.h / 3)            temp_step(+1);
+      else if (event->y < (2 * b.size.h) / 3) { haptic_tap(); trigger_climate_toggle(); }
+      else                                    temp_step(-1);
+    }
+  }
+}
+#endif
+
 static void inbox_received(DictionaryIterator *it, void *ctx) {
   Tuple *t;
   bool got_state = false;
@@ -1468,6 +1683,10 @@ static void inbox_received(DictionaryIterator *it, void *ctx) {
   if ((t = dict_find(it, KEY_EXTRA_FLAGS)))  { s_extra_flags = (uint8_t)t->value->int32; got_state = true; }
   if ((t = dict_find(it, KEY_CHARGE_KW)))    { s_charge_kw = t->value->int32; got_state = true; }
   if ((t = dict_find(it, KEY_OUTSIDE_TEMP))) { s_outside_temp = t->value->int32; got_state = true; }
+  if ((t = dict_find(it, KEY_QUICK_ACTION))) {
+    int v = t->value->int32;
+    if (v >= QUICK_OPEN && v <= QUICK_DEFROST) { s_quick_action = (uint8_t)v; got_state = true; }
+  }
   if ((t = dict_find(it, KEY_SHOW_CLOCK))) {
     bool v = t->value->int32 != 0;
     if (v != s_show_clock) { s_show_clock = v; update_clock_subscription(); }
@@ -1492,9 +1711,13 @@ static void inbox_received(DictionaryIterator *it, void *ctx) {
     }
     update_action_bar_icons();                        // lock/climate glyph follows state
     if (s_controls_menu) menu_layer_reload_data(s_controls_menu);
-    // Only dismiss an in-flight spinner; keep timed confirmations readable for
-    // their full duration so refreshAfterCommand never cuts them off at 800ms.
-    if (s_toast_visible && s_toast_is_in_progress) {
+    if (s_quick_pending != QUICK_OPEN) {
+      QuickLaunchAction act = s_quick_pending;
+      cancel_quick_action();
+      execute_quick_action(act);
+    } else if (s_toast_visible && s_toast_is_in_progress) {
+      // Only dismiss an in-flight spinner; keep timed confirmations readable for
+      // their full duration so refreshAfterCommand never cuts them off at 800ms.
       hide_toast();
     }
   }
@@ -1625,9 +1848,22 @@ static void main_window_load(Window *w) {
   apply_theme();  // accent bg + icon polarity for the current paint (defaults to ACCENT_COLOR)
   // Added last so the dark bottom toast draws above both card and action bar.
   s_main_toast_layer = create_toast_layer(root);
+#if PBL_API_EXISTS(touch_service_subscribe)
+  if (touch_service_is_enabled() && !s_touch_subscribed) {
+    touch_service_subscribe(touch_handler, NULL);
+    s_touch_subscribed = true;
+  }
+#endif
 }
 
 static void main_window_unload(Window *w) {
+#if PBL_API_EXISTS(touch_service_subscribe)
+  if (s_touch_subscribed) {
+    touch_service_unsubscribe();
+    s_touch_subscribed = false;
+  }
+  s_touch_down = false;
+#endif
   animation_unschedule_all();
   layer_destroy(s_main_toast_layer);
   s_main_toast_layer = NULL;
@@ -1652,7 +1888,7 @@ static void init(void) {
   app_message_register_inbox_dropped(inbox_dropped);
   app_message_register_outbox_failed(outbox_failed);
   app_message_register_outbox_sent(outbox_sent);
-  app_message_open(512, 128);
+  app_message_open(512, 256);
 
   // Track the phone link so the card can flag a lost connection and button
   // presses fail fast (see connection_handler / send_command).
@@ -1662,6 +1898,20 @@ static void init(void) {
   });
 
   window_stack_push(s_main_window, true);
+  if (launch_reason() == APP_LAUNCH_QUICK_LAUNCH) {
+    QuickLaunchAction qa = (QuickLaunchAction)s_quick_action;
+    if (qa == QUICK_OPEN_TEMP) {
+      haptic_tap();
+      push_temp_window();
+    } else if (qa == QUICK_TOGGLE_CLIMATE || qa == QUICK_LOCK || qa == QUICK_DEFROST) {
+      s_quick_pending = qa;
+      haptic_tap();
+      show_toast(qa == QUICK_TOGGLE_CLIMATE ? "Quick: Climate…"
+               : qa == QUICK_LOCK ? "Quick: Lock…"
+               : "Quick: Defrost…", 0, false, true);
+      s_quick_timer = app_timer_register(1800, quick_fallback_cb, NULL);
+    }
+  }
   // Note: JS 'ready' handler performs the initial refreshState() — no duplicate
   // CMD_REFRESH sent here.
 }
@@ -1670,6 +1920,19 @@ static void deinit(void) {
   cancel_toast_timers();
   cancel_temp_timer();
   cancel_hold_timer();
+  cancel_quick_action();
+#if PBL_API_EXISTS(touch_service_subscribe)
+  if (s_touch_subscribed) {
+    touch_service_unsubscribe();
+    s_touch_subscribed = false;
+  }
+#endif
+#if defined(PBL_MICROPHONE)
+  if (s_dictation) {
+    dictation_session_destroy(s_dictation);
+    s_dictation = NULL;
+  }
+#endif
   tick_timer_service_unsubscribe();
   connection_service_unsubscribe();
   if (s_hold_window) window_destroy(s_hold_window);

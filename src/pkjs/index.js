@@ -19,7 +19,8 @@ var CMD = {
   SENTRY_ON: 16, SENTRY_OFF: 17,
   DEFROST_ON: 18, DEFROST_OFF: 19,
   VENT_WINDOWS: 20, CLOSE_WINDOWS: 21,
-  FLASH_LIGHTS: 22, HONK_HORN: 23
+  FLASH_LIGHTS: 22, HONK_HORN: 23,
+  VOICE: 24
 };
 
 var API_BASE = 'https://api.tessie.com';
@@ -39,6 +40,7 @@ function getConfig() {
     showClock: localStorage.getItem('show_clock') !== '0', // default on (absent → shown)
     confirmFrunk: localStorage.getItem('confirm_frunk') !== '0', // default on (Model 3/Y can't close remotely)
     confirmUnlock: localStorage.getItem('confirm_unlock') === '1', // default off
+    quickAction: Math.max(0, Math.min(4, parseInt(localStorage.getItem('quick_action') || '0', 10) || 0)),
     vehicles: (function () {
       try {
         var parsed = JSON.parse(localStorage.getItem('saved_vehicles') || '[]');
@@ -250,7 +252,8 @@ function pushState(s, awake) {
     SAFETY_FLAGS: safetyFlags,
     EXTRA_FLAGS:  extraFlags,
     CHARGE_KW:    chargeKw,
-    OUTSIDE_TEMP: outsideTemp
+    OUTSIDE_TEMP: outsideTemp,
+    QUICK_ACTION: cfg.quickAction
   };
 
   // Only send the paint color when we can identify it, so the watch keeps its
@@ -265,7 +268,8 @@ function pushState(s, awake) {
   // on the same path as the in-app card (initial refresh, manual refresh, and
   // post-command polls) and never drifts from what the watch shows.
   updateGlance({ name: name, battery: battery, range: range, locked: locked,
-                 climateOn: climateOn, charging: charging, distKm: cfg.useKm });
+                 climateOn: climateOn, charging: charging, distKm: cfg.useKm,
+                 chargeKw: chargeKw, extraFlags: extraFlags });
 }
 
 // Build the one-line launcher glance subtitle from the values we just pushed to
@@ -275,10 +279,16 @@ function buildGlanceSubtitle(v) {
   var head = v.battery + '%';
   if (v.range > 0) head += ' · ' + v.range + (v.distKm ? ' km' : ' mi');
   parts.push(head);
-  if (v.charging === 2) parts.push('Charging');
+  var flags = v.extraFlags || 0;
+  if (flags & 4) parts.push('Door open');
+  else if (flags & 8) parts.push('Frunk open');
+  else if (flags & 16) parts.push('Trunk open');
+  else if (flags & 32) parts.push('Window open');
+  if (v.charging === 2) parts.push(v.chargeKw > 0 ? ('Charging ' + v.chargeKw + 'kW') : 'Charging');
   else if (v.charging === 3) parts.push('Charged');
   parts.push(v.locked ? 'Locked' : 'Unlocked');
-  if (v.climateOn) parts.push('Climate on');
+  if (flags & 2) parts.push('Defrost');
+  else if (v.climateOn) parts.push('Climate on');
   return parts.join(' · ');
 }
 
@@ -439,7 +449,73 @@ function wakeVehicle() {
   }, 95000);
 }
 
-function handleCommand(code, arg) {
+function parseVoiceCommand(text, cfg) {
+  var t = String(text || '').toLowerCase().trim();
+  if (!t) return { error: 'No voice command' };
+
+  if (/\bfrunk\b|\bfront\s+trunk\b/.test(t)) {
+    if (!cfg || cfg.confirmFrunk !== false) {
+      return { error: 'Confirm Frunk on watch' };
+    }
+    return { cmd: CMD.FRUNK };
+  }
+  if (/\bunlock\b/.test(t)) {
+    if (cfg && cfg.confirmUnlock) {
+      return { error: 'Confirm Unlock on watch' };
+    }
+    return { cmd: CMD.UNLOCK };
+  }
+  if (/\block\b/.test(t)) return { cmd: CMD.LOCK };
+
+  if (/\bdefrost\b/.test(t)) {
+    return { cmd: /\b(off|stop|disable)\b/.test(t) ? CMD.DEFROST_OFF : CMD.DEFROST_ON };
+  }
+  if (/\bsentry\b/.test(t)) {
+    return { cmd: /\b(off|stop|disable)\b/.test(t) ? CMD.SENTRY_OFF : CMD.SENTRY_ON };
+  }
+
+  var tempMatch = t.match(/(?:temp(?:erature)?|cool|heat|warm|ac|a\/c|climate|set).*?(\d{2})(?:\s*(?:°|deg(?:rees?)?)?\s*([fc])\b)?/)
+    || t.match(/\b(\d{2})\s*(?:°\s*([fc])?|deg(?:rees?)?(?:\s*([fc]))?|\s*([fc]))\b/);
+  if (tempMatch) {
+    var n = parseInt(tempMatch[1], 10);
+    var unit = tempMatch[2] || tempMatch[3] || tempMatch[4] || '';
+    var spokenF;
+    if (unit === 'f') spokenF = true;
+    else if (unit === 'c') spokenF = false;
+    else if (n >= 59 && n <= 82) spokenF = true;
+    else if (n >= 15 && n <= 28) spokenF = false;
+    else return { error: 'Invalid temperature' };
+
+    if (spokenF && (n < 59 || n > 82)) return { error: 'Invalid temperature' };
+    if (!spokenF && (n < 15 || n > 28)) return { error: 'Invalid temperature' };
+
+    var useF = !!(cfg && cfg.useFahrenheit);
+    var displayTemp = n;
+    if (spokenF && !useF) displayTemp = Math.round((n - 32) * 5 / 9);
+    else if (!spokenF && useF) displayTemp = Math.round(n * 9 / 5 + 32);
+    return { cmd: CMD.SET_TEMP, arg: displayTemp };
+  }
+
+  if (/\b(climate|ac|a\/c|air|precondition|cool|heat|warm)\b/.test(t)) {
+    return { cmd: /\b(off|stop|disable)\b/.test(t) ? CMD.CLIMATE_OFF : CMD.CLIMATE_ON };
+  }
+  if (/\bwindows?\b/.test(t)) {
+    return { cmd: /\b(close|shut|up)\b/.test(t) ? CMD.CLOSE_WINDOWS : CMD.VENT_WINDOWS };
+  }
+  if (/\btrunk\b|\bhatch\b/.test(t)) return { cmd: CMD.TRUNK };
+  if (/\bcharge\s*port\b|\bport\b/.test(t)) return { cmd: CMD.CHARGE_PORT };
+  if (/\bcharg/.test(t)) {
+    return { cmd: /\b(stop|off|pause|end)\b/.test(t) ? CMD.CHARGE_STOP : CMD.CHARGE_START };
+  }
+  if (/\b(flash|lights?|blink)\b/.test(t)) return { cmd: CMD.FLASH_LIGHTS };
+  if (/\b(honk|horn|beep)\b/.test(t)) return { cmd: CMD.HONK_HORN };
+  if (/\bwake\b/.test(t)) return { cmd: CMD.WAKE };
+  if (/\b(refresh|update|status)\b/.test(t)) return { cmd: CMD.REFRESH };
+
+  return { error: 'Unknown voice command' };
+}
+
+function handleCommand(code, arg, voiceText) {
   switch (code) {
     case CMD.REFRESH:       refreshState(); break;
     case CMD.WAKE:          wakeVehicle(); break;
@@ -465,6 +541,11 @@ function handleCommand(code, arg) {
     case CMD.CLOSE_WINDOWS: doCommand('/command/close_windows', 'Windows closed'); break;
     case CMD.FLASH_LIGHTS:  doCommand('/command/flash', 'Lights flashed'); break;
     case CMD.HONK_HORN:     doCommand('/command/honk', 'Honked'); break;
+    case CMD.VOICE:
+      var parsed = parseVoiceCommand(voiceText, getConfig());
+      if (parsed.error) { sendError(parsed.error); break; }
+      handleCommand(parsed.cmd, parsed.arg);
+      break;
     default: sendError('Unknown cmd ' + code);
   }
 }
@@ -477,7 +558,7 @@ Pebble.addEventListener('ready', function () {
 
 Pebble.addEventListener('appmessage', function (e) {
   var p = e.payload;
-  if (p.CMD != null) handleCommand(p.CMD, p.TEMP_DELTA);
+  if (p.CMD != null) handleCommand(p.CMD, p.TEMP_DELTA, p.VOICE_TEXT);
 });
 
 // ---- Configuration page ----
@@ -500,6 +581,9 @@ Pebble.addEventListener('webviewclosed', function (e) {
   localStorage.setItem('show_clock', cfg.showClock ? '1' : '0');
   localStorage.setItem('confirm_frunk', cfg.confirmFrunk === false ? '0' : '1');
   localStorage.setItem('confirm_unlock', cfg.confirmUnlock ? '1' : '0');
+  var qa = parseInt(cfg.quickAction, 10);
+  if (isNaN(qa)) qa = 0;
+  localStorage.setItem('quick_action', String(Math.max(0, Math.min(4, qa))));
   if (Array.isArray(cfg.vehicles)) {
     localStorage.setItem('saved_vehicles', JSON.stringify(cfg.vehicles));
   }
@@ -521,6 +605,7 @@ function buildConfigHtml(cfg) {
   var hasToken = cfg.token ? 'true' : 'false';
   var confirmFrunk = cfg.confirmFrunk !== false;
   var confirmUnlock = !!cfg.confirmUnlock;
+  var quickAction = Math.max(0, Math.min(4, parseInt(cfg.quickAction, 10) || 0));
   return '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">' +
     '<style>' +
     'body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:#0a0a0a;color:#f5f5f5}' +
@@ -528,8 +613,8 @@ function buildConfigHtml(cfg) {
     'h1{font-size:22px;font-weight:800;letter-spacing:-.02em;margin:0 0 4px}' +
     '.sub{color:#888;font-size:13px;margin:0 0 20px}' +
     'label{display:block;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:#9a9a9a;margin:18px 0 7px}' +
-    'input[type=text],input[type=password]{width:100%;box-sizing:border-box;padding:12px 13px;border-radius:11px;border:1px solid #2a2a2a;background:#161616;color:#fff;font-size:15px}' +
-    'input:focus{outline:none;border-color:#e31937}' +
+    'input[type=text],input[type=password],select{width:100%;box-sizing:border-box;padding:12px 13px;border-radius:11px;border:1px solid #2a2a2a;background:#161616;color:#fff;font-size:15px}' +
+    'input:focus,select:focus{outline:none;border-color:#e31937}' +
     '.btns{display:flex;gap:8px;margin-top:10px}' +
     '.btn2{flex:1;padding:10px 12px;border-radius:10px;border:1px solid #303440;background:#181a22;color:#fff;font-size:13px;font-weight:700;cursor:pointer}' +
     '.btn2.primary{background:#e31937;border-color:#e31937}' +
@@ -568,6 +653,15 @@ function buildConfigHtml(cfg) {
     '<label>Safety Guards</label>' +
     '<div class="row"><input id="confirmfrunk" type="checkbox" ' + (confirmFrunk ? 'checked' : '') + '><span>Hold-to-confirm Frunk</span></div>' +
     '<div class="row"><input id="confirmunlock" type="checkbox" ' + (confirmUnlock ? 'checked' : '') + '><span>Hold-to-confirm Unlock</span></div>' +
+    '<label>Quick Launch Action</label>' +
+    '<select id="quickaction">' +
+    '<option value="0"' + (quickAction === 0 ? ' selected' : '') + '>Open status card (default)</option>' +
+    '<option value="1"' + (quickAction === 1 ? ' selected' : '') + '>Toggle Climate</option>' +
+    '<option value="2"' + (quickAction === 2 ? ' selected' : '') + '>Lock doors</option>' +
+    '<option value="3"' + (quickAction === 3 ? ' selected' : '') + '>Open Temp Stepper</option>' +
+    '<option value="4"' + (quickAction === 4 ? ' selected' : '') + '>Start Max Defrost</option>' +
+    '</select>' +
+    '<p class="note">Runs immediately when launched from a Pebble Quick Launch button.</p>' +
     '<button type="button" class="save" onclick="save()">Save</button>' +
     '</div><script>' +
     'var SAVED_VEHICLES=' + vehiclesJson + ';' +
@@ -631,7 +725,8 @@ function buildConfigHtml(cfg) {
     'var c=document.getElementById("showclock").checked;' +
     'var cf=document.getElementById("confirmfrunk").checked;' +
     'var cu=document.getElementById("confirmunlock").checked;' +
-    'var out={vin:v,useFahrenheit:f,useKm:k,showClock:c,confirmFrunk:cf,confirmUnlock:cu,vehicles:SAVED_VEHICLES};' +
+    'var qa=parseInt(document.getElementById("quickaction").value,10)||0;' +
+    'var out={vin:v,useFahrenheit:f,useKm:k,showClock:c,confirmFrunk:cf,confirmUnlock:cu,quickAction:qa,vehicles:SAVED_VEHICLES};' +
     'if(t){out.token=t;}' +
     'var rt=(location.href.match(/[?&]return_to=([^&#]*)/)||[])[1];' +
     'var base=rt?decodeURIComponent(rt):"pebblejs://close#";' +
@@ -653,6 +748,7 @@ if (typeof module !== 'undefined' && module.exports) {
     setExactTemperature: setExactTemperature,
     setChargeLimit: setChargeLimit,
     handleCommand: handleCommand,
+    parseVoiceCommand: parseVoiceCommand,
     ensureAwake: ensureAwake,
     awakeCode: awakeCode,
     chargeCode: chargeCode,

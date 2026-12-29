@@ -429,8 +429,11 @@ void test_controls_sections_and_toggles(void) {
   TEST_ASSERT_EQUAL_INT(2, controls_section_rows(&s, 1, rows, CONTROLS_MAX_ROWS));
   TEST_ASSERT_EQUAL_INT(CTRL_ROW_SET_TEMP, rows[0]);
   TEST_ASSERT_EQUAL_INT(3, controls_section_rows(&s, 2, rows, CONTROLS_MAX_ROWS));
-  TEST_ASSERT_EQUAL_INT(3, controls_section_rows(&s, 3, rows, CONTROLS_MAX_ROWS));
-  TEST_ASSERT_EQUAL_INT(CTRL_ROW_FLASH, rows[0]);
+  TEST_ASSERT_EQUAL_INT(4, controls_section_rows(&s, 3, rows, CONTROLS_MAX_ROWS));
+  TEST_ASSERT_EQUAL_INT(CTRL_ROW_VOICE, rows[0]);
+  TEST_ASSERT_EQUAL_STRING("Voice Command", controls_row_label(CTRL_ROW_VOICE));
+  TEST_ASSERT_EQUAL_INT(CMD_VOICE, controls_row_cmd(CTRL_ROW_VOICE));
+  TEST_ASSERT_EQUAL_INT(CTRL_ROW_FLASH, rows[1]);
 
   s.awake = AWAKE_ASLEEP;
   s.charging = CHARGE_CHARGING;
@@ -454,6 +457,45 @@ void test_controls_sections_and_toggles(void) {
   TEST_ASSERT_EQUAL_INT(CMD_DEFROST_OFF, defrost_toggle_cmd(&s));
   TEST_ASSERT_EQUAL_STRING("Close Windows", windows_toggle_label(&s));
   TEST_ASSERT_EQUAL_INT(CMD_CLOSE_WINDOWS, windows_toggle_cmd(&s));
+}
+
+void test_hit_test_main_card(void) {
+  // Out of bounds
+  TEST_ASSERT_EQUAL_INT(TOUCH_NONE, hit_test_main_card(-1, 10, 200, 228, 36, true, false));
+  TEST_ASSERT_EQUAL_INT(TOUCH_NONE, hit_test_main_card(200, 10, 200, 228, 36, true, false));
+  TEST_ASSERT_EQUAL_INT(TOUCH_NONE, hit_test_main_card(10, 228, 200, 228, 36, true, false));
+  TEST_ASSERT_EQUAL_INT(TOUCH_NONE, hit_test_main_card(10, 10, 36, 228, 36, true, false));
+
+  // Emery (200x228, ab_w=36, rect, show_clock=true)
+  // Action bar thirds: 228/3 = 76, 2*228/3 = 152
+  TEST_ASSERT_EQUAL_INT(TOUCH_ACTION_UP,     hit_test_main_card(170, 20,  200, 228, 36, true, false));
+  TEST_ASSERT_EQUAL_INT(TOUCH_ACTION_SELECT, hit_test_main_card(170, 100, 200, 228, 36, true, false));
+  TEST_ASSERT_EQUAL_INT(TOUCH_ACTION_DOWN,   hit_test_main_card(170, 200, 200, 228, 36, true, false));
+  // Header is inert
+  TEST_ASSERT_EQUAL_INT(TOUCH_NONE,        hit_test_main_card(60, 10,  200, 228, 36, true, false));
+  // Gauge: y0=6, clock=20, name=28 => gauge_top=54; diam=110, range=18 => rows_top=184
+  // pitch=(224-184)/3 = 13 => lock=[184,197), climate=[197,210), footer=[210,228)
+  TEST_ASSERT_EQUAL_INT(TOUCH_GAUGE,       hit_test_main_card(60, 100, 200, 228, 36, true, false));
+  TEST_ASSERT_EQUAL_INT(TOUCH_LOCK_ROW,    hit_test_main_card(60, 186, 200, 228, 36, true, false));
+  TEST_ASSERT_EQUAL_INT(TOUCH_CLIMATE_ROW, hit_test_main_card(60, 200, 200, 228, 36, true, false));
+  TEST_ASSERT_EQUAL_INT(TOUCH_NONE,        hit_test_main_card(60, 215, 200, 228, 36, true, false));
+
+  // Emery without clock: y0=6, clock=0, name=28 => gauge_top=34; diam=110, orn=8 => rows_top=172
+  // pitch=(224-172)/3 = 17 => lock=[172,189), climate=[189,206)
+  TEST_ASSERT_EQUAL_INT(TOUCH_GAUGE,       hit_test_main_card(60, 40,  200, 228, 36, false, false));
+  TEST_ASSERT_EQUAL_INT(TOUCH_LOCK_ROW,    hit_test_main_card(60, 175, 200, 228, 36, false, false));
+  TEST_ASSERT_EQUAL_INT(TOUCH_CLIMATE_ROW, hit_test_main_card(60, 192, 200, 228, 36, false, false));
+
+  // Gabbro (260x260, ab_w=34, round, show_clock=true)
+  // y0=20, bot=20, avail=240, clock=20, name=28 => gauge_top=68; diam=96, range=18 => rows_top=184
+  // pitch=(240-184)/2 = 28 => lock=[184,212), climate=[212,240)
+  TEST_ASSERT_EQUAL_INT(TOUCH_ACTION_UP,     hit_test_main_card(240, 30,  260, 260, 34, true, true));
+  TEST_ASSERT_EQUAL_INT(TOUCH_ACTION_SELECT, hit_test_main_card(240, 130, 260, 260, 34, true, true));
+  TEST_ASSERT_EQUAL_INT(TOUCH_ACTION_DOWN,   hit_test_main_card(240, 230, 260, 260, 34, true, true));
+  TEST_ASSERT_EQUAL_INT(TOUCH_NONE,          hit_test_main_card(100, 25,  260, 260, 34, true, true));
+  TEST_ASSERT_EQUAL_INT(TOUCH_GAUGE,         hit_test_main_card(100, 110, 260, 260, 34, true, true));
+  TEST_ASSERT_EQUAL_INT(TOUCH_LOCK_ROW,      hit_test_main_card(100, 195, 260, 260, 34, true, true));
+  TEST_ASSERT_EQUAL_INT(TOUCH_CLIMATE_ROW,   hit_test_main_card(100, 220, 260, 260, 34, true, true));
 }
 
 void test_small_buffer_is_null_terminated(void) {
@@ -493,6 +535,7 @@ int main(void) {
   RUN_TEST(test_fmt_open_alert);
   RUN_TEST(test_phase2_detail_formatters);
   RUN_TEST(test_controls_sections_and_toggles);
+  RUN_TEST(test_hit_test_main_card);
   RUN_TEST(test_small_buffer_is_null_terminated);
   return UNITY_END();
 }
