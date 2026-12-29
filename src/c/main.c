@@ -688,18 +688,20 @@ static void card_update_proc(Layer *layer, GContext *gctx) {
     GColor c_sub = PBL_IF_COLOR_ELSE(defrost ? GColorRed : st.climate_on ? GColorOrange : GColorLightGray, GColorBlack);
     draw_status_tile(gctx, lay.climate_target, c_border, top, sub, c_sub);
   } else {
+    const bool compact = (content.size.w < 120) || PBL_IF_ROUND_ELSE(true, false);
+    GFont f_row = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
     // Doors (lock state + Sentry badge): green when secured, ochre when open.
-    fmt_lock_detail(&st, content.size.w < 120, line, sizeof(line));
+    fmt_lock_detail(&st, compact, line, sizeof(line));
     draw_status_row(gctx, content, lay.lock_target.y, lay.row_h,
       PBL_IF_COLOR_ELSE(st.locked ? GColorArmyGreen : GColorChromeYellow, GColorBlack),
-      st.locked, line, f_body);
+      st.locked, line, f_row);
 
-    // Climate (with Defrost indicator): compact format on narrow cards (< 120px)
-    fmt_climate_detail(&st, content.size.w < 120, line, sizeof(line));
+    // Climate (with Defrost indicator): compact format on narrow/small cards
+    fmt_climate_detail(&st, compact, line, sizeof(line));
     draw_status_row(gctx, content, lay.climate_target.y, lay.row_h,
       PBL_IF_COLOR_ELSE((st.extra_flags & EXTRA_DEFROST_ON) ? GColorRed
                       : st.climate_on ? GColorOrange : GColorWindsorTan, GColorBlack),
-      st.climate_on || (st.extra_flags & EXTRA_DEFROST_ON), line, f_body);
+      st.climate_on || (st.extra_flags & EXTRA_DEFROST_ON), line, f_row);
   }
 
   // Footer (small) — rectangular displays only; round has no room. Priority:
@@ -732,16 +734,24 @@ static void card_update_proc(Layer *layer, GContext *gctx) {
 // Action bar (lock = up, settings = select, climate = down)
 // ---------------------------------------------------------------------------
 // Draw one centered icon at vertical position y within the bar bounds.
-static void ab_draw_icon(GContext *ctx, GRect b, GBitmap *icon, int16_t y) {
+static int16_t ab_edge_pad(GRect b) {
+  return PBL_IF_ROUND_ELSE(b.size.h >= 240 ? 74 : 46, 6);
+}
+
+// Draw one icon at vertical position y within the bar bounds. On round watches
+// edge slots sit near the curved bezel, so align them toward the inner edge.
+static void ab_draw_icon(GContext *ctx, GRect b, GBitmap *icon, int16_t y, bool edge_slot) {
   if (!icon) return;
   GRect r = gbitmap_get_bounds(icon);
-  int16_t x = b.origin.x + (b.size.w - r.size.w) / 2;
+  int16_t x = PBL_IF_ROUND_ELSE(
+    edge_slot ? (b.origin.x + 1) : (b.origin.x + (b.size.w - r.size.w) / 2),
+    b.origin.x + (b.size.w - r.size.w) / 2);
   graphics_draw_bitmap_in_rect(ctx, icon, GRect(x, y, r.size.w, r.size.h));
 }
 
 static void ab_draw_badge(GContext *ctx, GRect b, const char *badge, int16_t y) {
   if (!badge) return;
-  graphics_context_set_text_color(ctx, PBL_IF_COLOR_ELSE(s_dark_fg ? GColorBlack : GColorWhite, GColorBlack));
+  graphics_context_set_text_color(ctx, PBL_IF_COLOR_ELSE(s_dark_fg ? GColorBlack : GColorWhite, GColorWhite));
   graphics_draw_text(ctx, badge, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
     GRect(b.origin.x, y, b.size.w, 18),
     GTextOverflowModeFill, GTextAlignmentCenter, NULL);
@@ -752,6 +762,7 @@ static void ab_draw_badge(GContext *ctx, GRect b, const char *badge, int16_t y) 
 // so we control column width and pin top/bottom slots to the screen edges.
 static void action_bar_update_proc(Layer *layer, GContext *ctx) {
   GRect b = layer_get_bounds(layer);
+  const int16_t pad = ab_edge_pad(b);
   graphics_context_set_fill_color(ctx, s_ab_accent);
   graphics_fill_rect(ctx, b, 0, GCornerNone);
 
@@ -759,20 +770,20 @@ static void action_bar_update_proc(Layer *layer, GContext *ctx) {
   graphics_context_set_compositing_mode(ctx, PBL_IF_COLOR_ELSE(GCompOpSet, GCompOpAssign));
 
   if (s_ab_up) {
-    ab_draw_icon(ctx, b, s_ab_up, b.origin.y + AB_ICON_EDGE_PAD);
+    ab_draw_icon(ctx, b, s_ab_up, b.origin.y + pad, true);
   } else {
-    ab_draw_badge(ctx, b, s_ab_up_badge, b.origin.y + AB_ICON_EDGE_PAD + 4);
+    ab_draw_badge(ctx, b, s_ab_up_badge, b.origin.y + pad + 4);
   }
   if (s_ab_select) {
     GRect r = gbitmap_get_bounds(s_ab_select);
-    ab_draw_icon(ctx, b, s_ab_select, b.origin.y + (b.size.h - r.size.h) / 2);
+    ab_draw_icon(ctx, b, s_ab_select, b.origin.y + (b.size.h - r.size.h) / 2, false);
   }
   if (s_ab_down) {
     GRect r = gbitmap_get_bounds(s_ab_down);
     ab_draw_icon(ctx, b, s_ab_down,
-                 b.origin.y + b.size.h - r.size.h - AB_ICON_EDGE_PAD);
+                 b.origin.y + b.size.h - r.size.h - pad, true);
   } else {
-    ab_draw_badge(ctx, b, s_ab_down_badge, b.origin.y + b.size.h - 20 - AB_ICON_EDGE_PAD);
+    ab_draw_badge(ctx, b, s_ab_down_badge, b.origin.y + b.size.h - 20 - pad);
   }
 }
 
@@ -920,8 +931,8 @@ static void apply_theme(void) {
     menu_layer_set_highlight_colors(s_controls_menu, th.accent, theme_fg(&th));
 }
 #else
-// Monochrome platforms keep their fixed black/white scheme.
-static void apply_theme(void) { s_ab_accent = GColorWhite; update_action_bar_icons(); }
+// Monochrome platforms use a solid black action bar with crisp white icons.
+static void apply_theme(void) { s_ab_accent = GColorBlack; update_action_bar_icons(); }
 #endif
 
 // ---------------------------------------------------------------------------
@@ -965,16 +976,19 @@ static void temp_layer_update_proc(Layer *layer, GContext *gctx) {
 
   // Right-side themed action bar (+ / AC / −)
   GRect ab = GRect(b.size.w - AB_WIDTH, 0, AB_WIDTH, b.size.h);
+  const int16_t pad = ab_edge_pad(b);
   graphics_context_set_fill_color(gctx, s_ab_accent);
   graphics_fill_rect(gctx, ab, 0, GCornerNone);
-  graphics_context_set_text_color(gctx, PBL_IF_COLOR_ELSE(s_dark_fg ? GColorBlack : GColorWhite, GColorBlack));
+  graphics_context_set_text_color(gctx, PBL_IF_COLOR_ELSE(s_dark_fg ? GColorBlack : GColorWhite, GColorWhite));
   GFont f_btn = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
   GFont f_sm  = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
-  graphics_draw_text(gctx, "+", f_btn, GRect(ab.origin.x, AB_ICON_EDGE_PAD, ab.size.w, 28),
+  const int16_t gx = PBL_IF_ROUND_ELSE(ab.origin.x + 1, ab.origin.x);
+  const int16_t gw = PBL_IF_ROUND_ELSE(24, ab.size.w);
+  graphics_draw_text(gctx, "+", f_btn, GRect(gx, pad, gw, 28),
     GTextOverflowModeFill, GTextAlignmentCenter, NULL);
   graphics_draw_text(gctx, "AC", f_sm, GRect(ab.origin.x, b.size.h / 2 - 9, ab.size.w, 18),
     GTextOverflowModeFill, GTextAlignmentCenter, NULL);
-  graphics_draw_text(gctx, "−", f_btn, GRect(ab.origin.x, b.size.h - 28 - AB_ICON_EDGE_PAD, ab.size.w, 28),
+  graphics_draw_text(gctx, "−", f_btn, GRect(gx, b.size.h - 28 - pad, gw, 28),
     GTextOverflowModeFill, GTextAlignmentCenter, NULL);
 
 #if defined(PBL_ROUND)
@@ -1023,7 +1037,11 @@ static void temp_layer_update_proc(Layer *layer, GContext *gctx) {
     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 
   if (is_large) {
+#if defined(PBL_ROUND)
+    GRect pill = GRect(46, cy + 58, b.size.w - AB_WIDTH - 54, 26);
+#else
     GRect pill = GRect(content.origin.x + 8, cy + 58, content.size.w - 16, 26);
+#endif
 #if defined(PBL_COLOR)
     graphics_context_set_fill_color(gctx, GColorOxfordBlue);
     graphics_fill_rect(gctx, pill, 6, GCornersAll);
@@ -1302,10 +1320,18 @@ static int16_t mc_header_height(MenuLayer *ml, uint16_t section, void *ctx) {
 }
 
 static void mc_draw_header(GContext *gctx, const Layer *cell, uint16_t section, void *ctx) {
+  GRect cb = layer_get_bounds((Layer *)cell);
+#if defined(PBL_ROUND)
+  graphics_context_set_text_color(gctx, GColorWhite);
+  graphics_draw_text(gctx, controls_section_title((int)section),
+    fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+    GRect(cb.origin.x, cb.origin.y + 1, cb.size.w, cb.size.h - 2),
+    GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+#else
   menu_cell_basic_header_draw(gctx, cell, controls_section_title((int)section));
+#endif
 #if defined(PBL_COLOR)
   // Brass "prairie rule" under each section header to echo the card ornament.
-  GRect cb = layer_get_bounds((Layer *)cell);
   graphics_context_set_fill_color(gctx, GColorBrass);
   graphics_fill_rect(gctx, GRect(cb.origin.x, cb.origin.y + cb.size.h - 2,
                                  cb.size.w, 2), 0, GCornerNone);
@@ -1340,6 +1366,11 @@ static void mc_draw_row(GContext *gctx, const Layer *cell, MenuIndex *idx, void 
   bool dark = false;
 #if defined(PBL_COLOR)
   if (s_dark_fg) {
+    MenuIndex sel = menu_layer_get_selected_index(s_controls_menu);
+    dark = (sel.section == idx->section && sel.row == idx->row);
+  }
+#else
+  {
     MenuIndex sel = menu_layer_get_selected_index(s_controls_menu);
     dark = (sel.section == idx->section && sel.row == idx->row);
   }
