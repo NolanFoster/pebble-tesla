@@ -1085,23 +1085,21 @@ static void connection_handler(bool connected) {
 }
 
 // ---------------------------------------------------------------------------
-// Clock tick
+// Minute tick (clock & freshness age)
 //
-// The card reads the watch clock at draw time; this just nudges a redraw each
-// minute so the displayed time stays current while the app is left open. We
-// only subscribe while the clock is actually shown, to avoid waking the app
-// every minute when the option is off.
+// Redraws the card (and More Controls Refresh subtitle) every minute so both
+// the optional on-screen clock and the footer freshness age ("now", "1m", "2m")
+// stay accurate even when "Show clock" is turned off.
 // ---------------------------------------------------------------------------
 static void tick_handler(struct tm *tick_time, TimeUnits units_changed) {
   if (s_card_layer) layer_mark_dirty(s_card_layer);
+  if (s_controls_menu) menu_layer_reload_data(s_controls_menu);
 }
 
 static void update_clock_subscription(void) {
-  if (s_show_clock) {
-    tick_timer_service_subscribe(MINUTE_UNIT, tick_handler);
-  } else {
-    tick_timer_service_unsubscribe();
-  }
+  // Minute ticks stay active for the freshness footer regardless of s_show_clock.
+  tick_timer_service_subscribe(MINUTE_UNIT, tick_handler);
+  if (s_card_layer) layer_mark_dirty(s_card_layer);
 }
 
 // ---------------------------------------------------------------------------
@@ -1225,6 +1223,7 @@ static void init(void) {
 
 static void deinit(void) {
   cancel_toast_timers();
+  tick_timer_service_unsubscribe();
   connection_service_unsubscribe();
   if (s_controls_window) window_destroy(s_controls_window);
   window_destroy(s_main_window);
