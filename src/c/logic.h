@@ -9,6 +9,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 // ---- Command codes sent watch -> phone (must match CMD in src/pkjs/index.js
 //      and the messageKeys order is unrelated; these are CMD *values*). ----
@@ -28,7 +29,29 @@ typedef enum {
   CMD_CHARGE_STOP  = 12,
   CMD_LIMIT_UP     = 13,  // raise charge limit (+5%)
   CMD_LIMIT_DOWN   = 14,  // lower charge limit (-5%)
+  CMD_SET_TEMP      = 15, // exact target display temp in KEY_TEMP_DELTA
+  CMD_SENTRY_ON     = 16,
+  CMD_SENTRY_OFF    = 17,
+  CMD_DEFROST_ON    = 18,
+  CMD_DEFROST_OFF   = 19,
+  CMD_VENT_WINDOWS  = 20,
+  CMD_CLOSE_WINDOWS = 21,
+  CMD_FLASH_LIGHTS  = 22,
+  CMD_HONK_HORN     = 23,
 } TeslaCommand;
+
+// Safety hold-to-confirm bitmask (sent phone->watch as SAFETY_FLAGS).
+#define SAFETY_CONFIRM_FRUNK  (1 << 0)
+#define SAFETY_CONFIRM_UNLOCK (1 << 1)
+#define SAFETY_DEFAULT        SAFETY_CONFIRM_FRUNK
+
+// Rich vehicle status bitmask from /state (sent phone->watch as EXTRA_FLAGS).
+#define EXTRA_SENTRY_ON   (1 << 0)
+#define EXTRA_DEFROST_ON  (1 << 1)
+#define EXTRA_DOOR_OPEN   (1 << 2)
+#define EXTRA_FRUNK_OPEN  (1 << 3)
+#define EXTRA_TRUNK_OPEN  (1 << 4)
+#define EXTRA_WINDOW_OPEN (1 << 5)
 
 // Vehicle power status from Tessie GET /{vin}/status. Commands can only be sent
 // when AWAKE; otherwise the phone issues a wake first. Sent watch<->phone as the
@@ -82,6 +105,10 @@ typedef struct {
   int  charge_limit;  // target charge percent, or <0 when unknown
   int  charge_eta;    // minutes to the limit while charging, or <0 when unknown
   bool dist_km;       // render range/distance in km (else miles)
+  int  charge_kw;     // charging power in kW, or <0 when unknown
+  int  outside_temp;  // outside temp in display units, or -999 when unknown
+  bool use_f;         // display temps in °F (else °C)
+  uint8_t extra_flags; // EXTRA_* bitmask
 } VehicleState;
 
 // Does this command carry a TEMP_DELTA argument in the outbox dict?
@@ -100,16 +127,40 @@ typedef enum {
   CTRL_ROW_LIMIT_UP,     // charge limit +5%
   CTRL_ROW_LIMIT_DOWN,   // charge limit -5%
   CTRL_ROW_REFRESH,
+  CTRL_ROW_SET_TEMP,     // opens inline climate & temp stepper
+  CTRL_ROW_SENTRY,       // toggle Sentry Mode
+  CTRL_ROW_DEFROST,      // toggle Max Defrost
+  CTRL_ROW_WINDOWS,      // vent / close windows
+  CTRL_ROW_FLASH,        // flash lights
+  CTRL_ROW_HONK,         // honk horn
 } ControlsRow;
 #define CONTROLS_MAX_ROWS 10
+#define CONTROLS_NUM_SECTIONS 4
 
 // Fills `rows` with the visible rows for the current state and returns the
 // count (<= max). CTRL_ROW_WAKE is included first only when the car is asleep;
 // CTRL_ROW_CHARGE only when the car is plugged in (see charge_is_connected).
 int         controls_menu_rows(const VehicleState *s, ControlsRow *rows, int max);
+const char *controls_section_title(int section);
+int         controls_section_rows(const VehicleState *s, int section, ControlsRow *rows, int max);
 const char *controls_row_label(ControlsRow row);     // "Wake", "Temp +1°", …
 int         controls_row_cmd(ControlsRow row);        // CMD_WAKE, CMD_TEMP_UP, …
 int         controls_row_temp_delta(ControlsRow row); // +1 / -1 / 0
+
+// Phase 2 pure helpers: temp clamping, hold-to-confirm guard, rich telemetry
+// formatters, and toggle helpers.
+int         clamp_display_temp(int temp, bool use_f);
+bool        cmd_requires_hold(int cmd, uint8_t safety_flags);
+void        fmt_open_alert(uint8_t extra_flags, char *out, size_t n);
+void        fmt_lock_detail(const VehicleState *s, bool compact, char *out, size_t n);
+void        fmt_climate_detail(const VehicleState *s, bool compact, char *out, size_t n);
+void        fmt_charge_detail(const VehicleState *s, char *out, size_t n);
+const char *sentry_toggle_label(const VehicleState *s);
+int         sentry_toggle_cmd(const VehicleState *s);
+const char *defrost_toggle_label(const VehicleState *s);
+int         defrost_toggle_cmd(const VehicleState *s);
+const char *windows_toggle_label(const VehicleState *s);
+int         windows_toggle_cmd(const VehicleState *s);
 
 // Charging helpers. The Start/Stop-charging row is a single state-aware toggle
 // (like the action-bar lock/climate toggles), so its label and command depend on

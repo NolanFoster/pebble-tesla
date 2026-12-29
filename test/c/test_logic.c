@@ -342,6 +342,120 @@ void test_footer_line(void) {
   TEST_ASSERT_EQUAL_STRING("Sleep soon · 2h", buf);
 }
 
+void test_clamp_display_temp(void) {
+  TEST_ASSERT_EQUAL_INT(59, clamp_display_temp(50, true));
+  TEST_ASSERT_EQUAL_INT(82, clamp_display_temp(90, true));
+  TEST_ASSERT_EQUAL_INT(72, clamp_display_temp(72, true));
+  TEST_ASSERT_EQUAL_INT(15, clamp_display_temp(10, false));
+  TEST_ASSERT_EQUAL_INT(28, clamp_display_temp(35, false));
+  TEST_ASSERT_EQUAL_INT(21, clamp_display_temp(21, false));
+}
+
+void test_cmd_requires_hold(void) {
+  TEST_ASSERT_TRUE(cmd_requires_hold(CMD_FRUNK, SAFETY_DEFAULT));
+  TEST_ASSERT_FALSE(cmd_requires_hold(CMD_UNLOCK, SAFETY_DEFAULT));
+  TEST_ASSERT_TRUE(cmd_requires_hold(CMD_UNLOCK, SAFETY_CONFIRM_UNLOCK));
+  TEST_ASSERT_FALSE(cmd_requires_hold(CMD_FRUNK, 0));
+  TEST_ASSERT_FALSE(cmd_requires_hold(CMD_LOCK, SAFETY_CONFIRM_FRUNK | SAFETY_CONFIRM_UNLOCK));
+  TEST_ASSERT_TRUE(cmd_has_temp_delta(CMD_SET_TEMP));
+}
+
+void test_fmt_open_alert(void) {
+  char buf[32];
+  fmt_open_alert(0, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("", buf);
+  fmt_open_alert(EXTRA_WINDOW_OPEN, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("WINDOW OPEN", buf);
+  fmt_open_alert(EXTRA_TRUNK_OPEN | EXTRA_WINDOW_OPEN, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("TRUNK OPEN", buf);
+  fmt_open_alert(EXTRA_FRUNK_OPEN | EXTRA_TRUNK_OPEN, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("FRUNK OPEN", buf);
+  fmt_open_alert(EXTRA_DOOR_OPEN | EXTRA_FRUNK_OPEN, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("DOOR OPEN", buf);
+}
+
+void test_phase2_detail_formatters(void) {
+  char buf[48];
+  VehicleState s = base();
+
+  // Lock detail + Sentry
+  s.locked = true; s.extra_flags = 0;
+  fmt_lock_detail(&s, false, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("Locked", buf);
+  s.extra_flags = EXTRA_SENTRY_ON;
+  fmt_lock_detail(&s, false, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("Locked · Sentry", buf);
+  fmt_lock_detail(&s, true, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("Locked [S]", buf);
+
+  // Climate detail + Defrost
+  s.extra_flags = EXTRA_DEFROST_ON;
+  s.target_temp = 72;
+  fmt_climate_detail(&s, false, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("Defrost · 72°", buf);
+  fmt_climate_detail(&s, true, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("Defrost · 72°", buf);
+
+  // Charge detail + kW
+  s.charging = CHARGE_CHARGING;
+  s.charge_kw = 7;
+  s.charge_eta = 38;
+  fmt_charge_detail(&s, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("7kW · 38m", buf);
+  s.charge_eta = 90;
+  fmt_charge_detail(&s, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("7kW · 1h30m", buf);
+  s.charge_eta = -1;
+  fmt_charge_detail(&s, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("Charging · 7kW", buf);
+  s.charge_kw = -1;
+  s.charge_eta = 25;
+  fmt_charge_detail(&s, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("Charging · 25m", buf);
+}
+
+void test_controls_sections_and_toggles(void) {
+  TEST_ASSERT_EQUAL_STRING("Access & Security", controls_section_title(0));
+  TEST_ASSERT_EQUAL_STRING("Climate", controls_section_title(1));
+  TEST_ASSERT_EQUAL_STRING("Charging", controls_section_title(2));
+  TEST_ASSERT_EQUAL_STRING("Find & Utility", controls_section_title(3));
+
+  ControlsRow rows[CONTROLS_MAX_ROWS];
+  VehicleState s = base();
+  s.awake = AWAKE_AWAKE;
+  s.charging = CHARGE_DISCONNECTED;
+  TEST_ASSERT_EQUAL_INT(4, controls_section_rows(&s, 0, rows, CONTROLS_MAX_ROWS));
+  TEST_ASSERT_EQUAL_INT(CTRL_ROW_FRUNK, rows[0]);
+  TEST_ASSERT_EQUAL_INT(2, controls_section_rows(&s, 1, rows, CONTROLS_MAX_ROWS));
+  TEST_ASSERT_EQUAL_INT(CTRL_ROW_SET_TEMP, rows[0]);
+  TEST_ASSERT_EQUAL_INT(3, controls_section_rows(&s, 2, rows, CONTROLS_MAX_ROWS));
+  TEST_ASSERT_EQUAL_INT(3, controls_section_rows(&s, 3, rows, CONTROLS_MAX_ROWS));
+  TEST_ASSERT_EQUAL_INT(CTRL_ROW_FLASH, rows[0]);
+
+  s.awake = AWAKE_ASLEEP;
+  s.charging = CHARGE_CHARGING;
+  TEST_ASSERT_EQUAL_INT(5, controls_section_rows(&s, 0, rows, CONTROLS_MAX_ROWS));
+  TEST_ASSERT_EQUAL_INT(CTRL_ROW_WAKE, rows[0]);
+  TEST_ASSERT_EQUAL_INT(4, controls_section_rows(&s, 2, rows, CONTROLS_MAX_ROWS));
+  TEST_ASSERT_EQUAL_INT(CTRL_ROW_CHARGE, rows[1]);
+
+  s.extra_flags = 0;
+  TEST_ASSERT_EQUAL_STRING("Sentry On", sentry_toggle_label(&s));
+  TEST_ASSERT_EQUAL_INT(CMD_SENTRY_ON, sentry_toggle_cmd(&s));
+  TEST_ASSERT_EQUAL_STRING("Max Defrost", defrost_toggle_label(&s));
+  TEST_ASSERT_EQUAL_INT(CMD_DEFROST_ON, defrost_toggle_cmd(&s));
+  TEST_ASSERT_EQUAL_STRING("Vent Windows", windows_toggle_label(&s));
+  TEST_ASSERT_EQUAL_INT(CMD_VENT_WINDOWS, windows_toggle_cmd(&s));
+
+  s.extra_flags = EXTRA_SENTRY_ON | EXTRA_DEFROST_ON | EXTRA_WINDOW_OPEN;
+  TEST_ASSERT_EQUAL_STRING("Sentry Off", sentry_toggle_label(&s));
+  TEST_ASSERT_EQUAL_INT(CMD_SENTRY_OFF, sentry_toggle_cmd(&s));
+  TEST_ASSERT_EQUAL_STRING("Defrost Off", defrost_toggle_label(&s));
+  TEST_ASSERT_EQUAL_INT(CMD_DEFROST_OFF, defrost_toggle_cmd(&s));
+  TEST_ASSERT_EQUAL_STRING("Close Windows", windows_toggle_label(&s));
+  TEST_ASSERT_EQUAL_INT(CMD_CLOSE_WINDOWS, windows_toggle_cmd(&s));
+}
+
 void test_small_buffer_is_null_terminated(void) {
   char buf[8];
   VehicleState s = base();
@@ -374,6 +488,11 @@ int main(void) {
   RUN_TEST(test_status_is_confirmation);
   RUN_TEST(test_controls_row_label_cmd_delta);
   RUN_TEST(test_status_header_text);
+  RUN_TEST(test_clamp_display_temp);
+  RUN_TEST(test_cmd_requires_hold);
+  RUN_TEST(test_fmt_open_alert);
+  RUN_TEST(test_phase2_detail_formatters);
+  RUN_TEST(test_controls_sections_and_toggles);
   RUN_TEST(test_small_buffer_is_null_terminated);
   return UNITY_END();
 }
