@@ -39,6 +39,7 @@ static int      s_charge_eta  = -1;              // minutes to limit while charg
 static bool     s_dist_km     = false;           // render range in km (else miles)
 static bool     s_show_clock  = true;            // show the current time atop the card
 static bool     s_connected   = true;            // phone (PebbleKit JS) reachable
+static time_t   s_last_updated = 0;              // epoch seconds of last state sync
 static char     s_name[100]   = "";   // vehicle name (UTF-8; room for ~24 emoji)
 static char     s_error[64]   = "";
 static int      s_paint       = PAINT_UNKNOWN;  // exterior paint -> accent theme
@@ -67,11 +68,19 @@ static GBitmap        *s_icon_trunk_d, *s_icon_charge_d, *s_icon_refresh_d;
 
 static Window      *s_controls_window;   // "More Controls" sub-window (select button)
 static MenuLayer   *s_controls_menu;
+static Layer       *s_controls_toast_layer;
 
-static Window      *s_status_window;     // transient "Sending…" / result overlay
-static TextLayer   *s_status_text;
-static char         s_status_buf[64];
-static AppTimer    *s_status_timer;
+static Layer       *s_main_toast_layer;  // non-blocking dark bottom toast on main window
+
+// Non-blocking bottom toast state (replaces the old full-screen white Window)
+static bool      s_toast_visible        = false;
+static bool      s_toast_is_error       = false;
+static bool      s_toast_is_in_progress = false;
+static char      s_toast_msg[64]        = "";
+static time_t    s_toast_started_at     = 0;
+static uint8_t   s_toast_anim_step      = 0;
+static AppTimer *s_toast_dismiss_timer  = NULL;
+static AppTimer *s_toast_tick_timer     = NULL;
 
 // Battery-fill animation: the gauge draws from s_anim_pct, which eases from the
 // previous value to s_battery whenever a fresh reading arrives.
@@ -87,53 +96,158 @@ static void apply_theme(void);
 static void update_clock_subscription(void);
 
 // ---------------------------------------------------------------------------
-// Transient status overlay
+// Haptics
 // ---------------------------------------------------------------------------
-static void status_window_unload(Window *w) {
-  text_layer_destroy(s_status_text);
-  s_status_text = NULL;
-  s_status_window = NULL;
+static void haptic_tap(void) {
+  static const uint32_t segs[] = { 30 };
+  VibePattern pat = { .durations = segs, .num_segments = ARRAY_LENGTH(segs) };
+  vibes_enqueue_custom_pattern(pat);
 }
 
-static void status_window_load(Window *w) {
-  Layer *root = window_get_root_layer(w);
-  GRect b = layer_get_bounds(root);
-  s_status_text = text_layer_create(GRect(0, (b.size.h - 40) / 2, b.size.w, 40));
-  text_layer_set_text(s_status_text, s_status_buf);
-  text_layer_set_font(s_status_text, fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD));
-  text_layer_set_text_alignment(s_status_text, GTextAlignmentCenter);
-  text_layer_set_background_color(s_status_text, GColorClear);
-  layer_add_child(root, text_layer_get_layer(s_status_text));
+static void haptic_wake(void) {
+  static const uint32_t segs[] = { 60 };
+  VibePattern pat = { .durations = segs, .num_segments = ARRAY_LENGTH(segs) };
+  vibes_enqueue_custom_pattern(pat);
+  light_enable_interaction();
 }
 
-static void dismiss_status(void *ctx) {
-  s_status_timer = NULL;
-  if (s_status_window) {
-    window_stack_remove(s_status_window, true);
-    window_destroy(s_status_window);
-    s_status_window = NULL;
+// ---------------------------------------------------------------------------
+// Non-blocking dark bottom toast (replaces the full-screen white Window)
+// ---------------------------------------------------------------------------
+static void mark_toast_layers_dirty(void) {
+  if (s_main_toast_layer) layer_mark_dirty(s_main_toast_layer);
+  if (s_controls_toast_layer) layer_mark_dirty(s_controls_toast_layer);
+}
+
+static void cancel_toast_timers(void) {
+  if (s_toast_dismiss_timer) {
+    app_timer_cancel(s_toast_dismiss_timer);
+    s_toast_dismiss_timer = NULL;
+  }
+  if (s_toast_tick_timer) {
+    app_timer_cancel(s_toast_tick_timer);
+    s_toast_tick_timer = NULL;
   }
 }
 
-static void show_status(const char *msg, uint32_t dismiss_ms) {
-  strncpy(s_status_buf, msg, sizeof(s_status_buf) - 1);
-  s_status_buf[sizeof(s_status_buf) - 1] = '\0';
+static void hide_toast(void) {
+  cancel_toast_timers();
+  s_toast_visible = false;
+  s_toast_is_in_progress = false;
+  mark_toast_layers_dirty();
+}
 
-  if (!s_status_window) {
-    s_status_window = window_create();
-    window_set_window_handlers(s_status_window, (WindowHandlers){
-      .load = status_window_load,
-      .unload = status_window_unload,
-    });
-    window_stack_push(s_status_window, true);
-  } else if (s_status_text) {
-    text_layer_set_text(s_status_text, s_status_buf);
+static void toast_dismiss_cb(void *ctx) {
+  s_toast_dismiss_timer = NULL;
+  s_toast_visible = false;
+  s_toast_is_in_progress = false;
+  mark_toast_layers_dirty();
+}
+
+static void toast_tick_cb(void *ctx) {
+  s_toast_tick_timer = NULL;
+  if (!s_toast_visible || !s_toast_is_in_progress) return;
+  s_toast_anim_step = (uint8_t)((s_toast_anim_step + 1) % 3);
+  mark_toast_layers_dirty();
+  s_toast_tick_timer = app_timer_register(1000, toast_tick_cb, NULL);
+}
+
+static void show_toast(const char *msg, uint32_t dismiss_ms,
+                       bool is_error, bool is_in_progress) {
+  cancel_toast_timers();
+  strncpy(s_toast_msg, msg, sizeof(s_toast_msg) - 1);
+  s_toast_msg[sizeof(s_toast_msg) - 1] = '\0';
+  s_toast_visible        = true;
+  s_toast_is_error       = is_error;
+  s_toast_is_in_progress = is_in_progress;
+  s_toast_started_at     = time(NULL);
+  s_toast_anim_step      = 0;
+
+  mark_toast_layers_dirty();
+
+  if (is_in_progress) {
+    s_toast_tick_timer = app_timer_register(1000, toast_tick_cb, NULL);
   }
-
-  if (s_status_timer) { app_timer_cancel(s_status_timer); s_status_timer = NULL; }
   if (dismiss_ms > 0) {
-    s_status_timer = app_timer_register(dismiss_ms, dismiss_status, NULL);
+    s_toast_dismiss_timer = app_timer_register(dismiss_ms, toast_dismiss_cb, NULL);
   }
+}
+
+static void toast_update_proc(Layer *layer, GContext *gctx) {
+  if (!s_toast_visible) return;
+  GRect b = layer_get_bounds(layer);
+  const bool is_large = (b.size.h >= 200);
+
+  const int16_t h = is_large ? 36 : 32;
+  const int16_t mx = PBL_IF_ROUND_ELSE(is_large ? 34 : 20, 6);
+  const int16_t mb = PBL_IF_ROUND_ELSE(is_large ? 18 : 14, 6);
+  GRect box = GRect(mx, b.size.h - h - mb, b.size.w - 2 * mx, h);
+
+#if defined(PBL_COLOR)
+  GColor bg = GColorOxfordBlue;
+  GColor border = s_toast_is_error ? GColorRed
+                : s_toast_is_in_progress ? GColorYellow
+                : GColorGreen;
+  graphics_context_set_fill_color(gctx, bg);
+  graphics_fill_rect(gctx, box, 8, GCornersAll);
+  graphics_context_set_stroke_color(gctx, border);
+  graphics_context_set_stroke_width(gctx, 2);
+  graphics_draw_round_rect(gctx, box, 8);
+  graphics_context_set_text_color(gctx, GColorWhite);
+#else
+  graphics_context_set_fill_color(gctx, GColorBlack);
+  graphics_fill_rect(gctx, box, 6, GCornersAll);
+  graphics_context_set_stroke_color(gctx, GColorWhite);
+  graphics_context_set_stroke_width(gctx, 1);
+  graphics_draw_round_rect(gctx, GRect(box.origin.x + 1, box.origin.y + 1,
+                                       box.size.w - 2, box.size.h - 2), 5);
+  graphics_context_set_text_color(gctx, GColorWhite);
+#endif
+
+  char display[80];
+  int elapsed = (int)(time(NULL) - s_toast_started_at);
+  if (s_toast_is_in_progress && elapsed >= 3) {
+    snprintf(display, sizeof(display), "%s %ds", s_toast_msg, elapsed);
+  } else {
+    snprintf(display, sizeof(display), "%s", s_toast_msg);
+  }
+
+  GFont f = is_large ? fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD)
+                     : fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
+  int16_t ty = box.origin.y + (box.size.h - (is_large ? 22 : 18)) / 2 - (s_toast_is_in_progress ? 2 : 1);
+  graphics_draw_text(gctx, display, f,
+    GRect(box.origin.x + 6, ty, box.size.w - 12, is_large ? 24 : 20),
+    GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+
+  if (s_toast_is_in_progress) {
+    const int16_t bar_w = box.size.w - 24;
+    const int16_t seg_w = (bar_w - 6) / 3;
+    const int16_t bx = box.origin.x + 12;
+    const int16_t by = box.origin.y + box.size.h - 6;
+    for (int i = 0; i < 3; i++) {
+      bool active = (i == s_toast_anim_step);
+#if defined(PBL_COLOR)
+      graphics_context_set_fill_color(gctx, active ? GColorYellow : GColorDarkGray);
+#else
+      graphics_context_set_fill_color(gctx, active ? GColorWhite : GColorBlack);
+#endif
+      graphics_fill_rect(gctx, GRect(bx + i * (seg_w + 3), by, seg_w, 3), 1, GCornersAll);
+    }
+  }
+}
+
+static Layer *create_toast_layer(Layer *root) {
+  GRect b = layer_get_bounds(root);
+  Layer *l = layer_create(b);
+  layer_set_update_proc(l, toast_update_proc);
+  layer_add_child(root, l);
+  return l;
+}
+
+static int current_age_sec(void) {
+  if (s_last_updated <= 0) return -1;
+  time_t now = time(NULL);
+  return (now >= s_last_updated) ? (int)(now - s_last_updated) : 0;
 }
 
 // Snapshot the cached globals into a VehicleState for the pure logic helpers.
@@ -158,12 +272,13 @@ static VehicleState current_state(void) {
 // invalidates an old layout rather than reading it back wrong.
 // ---------------------------------------------------------------------------
 #define PERSIST_KEY_STATE   1
-#define PERSIST_VERSION      4   // bump when the struct layout changes
+#define PERSIST_VERSION      5   // bump when the struct layout changes
 
 typedef struct {
   int32_t version;
   int32_t battery, range, inside_temp, target_temp, awake, paint;
   int32_t charging, charge_limit, charge_eta;
+  int32_t updated_at;
   uint8_t locked, climate_on, online, dist_km, show_clock;
   char    name[100];
 } PersistState;
@@ -175,6 +290,7 @@ static void save_state(void) {
     .inside_temp = s_inside_temp, .target_temp = s_target_temp,
     .awake = s_awake, .paint = s_paint,
     .charging = s_charging, .charge_limit = s_charge_limit, .charge_eta = s_charge_eta,
+    .updated_at = (int32_t)s_last_updated,
     .locked = s_locked, .climate_on = s_climate_on, .online = s_online,
     .dist_km = s_dist_km, .show_clock = s_show_clock,
   };
@@ -194,6 +310,7 @@ static bool load_state(void) {
   s_inside_temp = p.inside_temp; s_target_temp = p.target_temp;
   s_awake = p.awake; s_paint = p.paint;
   s_charging = p.charging; s_charge_limit = p.charge_limit; s_charge_eta = p.charge_eta;
+  s_last_updated = (time_t)p.updated_at;
   s_locked = p.locked; s_climate_on = p.climate_on; s_online = p.online;
   s_dist_km = p.dist_km; s_show_clock = p.show_clock;
   strncpy(s_name, p.name, sizeof(s_name) - 1);
@@ -400,10 +517,17 @@ static void card_update_proc(Layer *layer, GContext *gctx) {
   VehicleState st = current_state();
 
   GColor fg = PBL_IF_COLOR_ELSE(GColorWhite, GColorBlack);
-  const GTextAlignment align = PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentLeft);
-  const int16_t pad = PBL_IF_ROUND_ELSE(0, 6);
+#if defined(PBL_ROUND)
+  const GTextAlignment align = GTextAlignmentCenter;
+  const int16_t left_m = (b.size.w >= 240) ? 18 : 10;
+  const int16_t right_x = b.size.w - AB_WIDTH - 4;
+  GRect content = GRect(left_m, b.origin.y, right_x - left_m, b.size.h);
+#else
+  const GTextAlignment align = GTextAlignmentLeft;
+  const int16_t pad = 6;
   GRect content = GRect(b.origin.x + pad, b.origin.y,
                         b.size.w - 2 * pad, b.size.h);
+#endif
 
   char line[40];
   GFont f_name = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
@@ -496,8 +620,13 @@ static void card_update_proc(Layer *layer, GContext *gctx) {
     st.locked, line, f_body);
   y += pitch;
 
-  // Climate (may be longer: "On  •  in 21° → 22°"): warm orange when running.
-  fmt_climate_subtitle(&st, line, sizeof(line));
+  // Climate: compact format on narrow cards (< 120px) so the target temp never
+  // truncates on 144px watches (basalt/diorite/flint) or chalk.
+  if (content.size.w < 120) {
+    fmt_climate_compact(&st, line, sizeof(line));
+  } else {
+    fmt_climate_subtitle(&st, line, sizeof(line));
+  }
   draw_status_row(gctx, content, y, row_h,
     PBL_IF_COLOR_ELSE(st.climate_on ? GColorOrange : GColorWindsorTan, GColorBlack),
     st.climate_on, line, f_body);
@@ -505,7 +634,7 @@ static void card_update_proc(Layer *layer, GContext *gctx) {
 
   // Footer (small) — rectangular displays only; round has no room. Priority:
   // a lost phone link first (everything else is stale without it), then the
-  // charge status while charging/done, otherwise the awake/power state.
+  // charge status while charging/done, otherwise awake state + freshness age.
 #if !defined(PBL_ROUND)
   if (!s_connected) {
     snprintf(line, sizeof(line), "Phone offline");
@@ -515,7 +644,7 @@ static void card_update_proc(Layer *layer, GContext *gctx) {
     graphics_context_set_text_color(gctx,
       PBL_IF_COLOR_ELSE(st.charging == CHARGE_CHARGING ? GColorGreen : fg, GColorBlack));
   } else {
-    fmt_power_subtitle(&st, line, sizeof(line));
+    fmt_footer_line(&st, current_age_sec(), line, sizeof(line));
     graphics_context_set_text_color(gctx, fg);
   }
   graphics_draw_text(gctx, line, fonts_get_system_font(FONT_KEY_GOTHIC_14),
@@ -559,18 +688,21 @@ static void action_bar_update_proc(Layer *layer, GContext *ctx) {
 }
 
 static void ab_up_click(ClickRecognizerRef rec, void *ctx) {
+  haptic_tap();
   VehicleState st = current_state();
   send_command(lock_toggle_cmd(&st), 0);
-  show_status(s_locked ? "Unlocking…" : "Locking…", 0);
+  show_toast(s_locked ? "Unlocking…" : "Locking…", 0, false, true);
 }
 
 static void ab_down_click(ClickRecognizerRef rec, void *ctx) {
+  haptic_tap();
   VehicleState st = current_state();
   send_command(climate_toggle_cmd(&st), 0);
-  show_status(s_climate_on ? "Climate off…" : "Climate on…", 0);
+  show_toast(s_climate_on ? "Climate off…" : "Climate on…", 0, false, true);
 }
 
 static void ab_select_click(ClickRecognizerRef rec, void *ctx) {
+  haptic_tap();
   push_controls_window();
 }
 
@@ -710,7 +842,42 @@ static void mc_draw_row(GContext *gctx, const Layer *cell, MenuIndex *idx, void 
   VehicleState st = current_state();
   const char *label = (row == CTRL_ROW_CHARGE) ? charge_toggle_label(&st)
                                                : controls_row_label(row);
-  menu_cell_basic_draw(gctx, cell, label, NULL, mc_icon(row, dark));
+  char sub_buf[40] = "";
+  const char *sub = NULL;
+  switch (row) {
+    case CTRL_ROW_WAKE:
+      sub = "Car is asleep";
+      break;
+    case CTRL_ROW_TEMP_UP:
+    case CTRL_ROW_TEMP_DOWN:
+      if (s_target_temp > 0) {
+        snprintf(sub_buf, sizeof(sub_buf), "Target %d°", s_target_temp);
+        sub = sub_buf;
+      }
+      break;
+    case CTRL_ROW_CHARGE:
+      if (charge_show_status(&st)) {
+        fmt_charge_subtitle(&st, sub_buf, sizeof(sub_buf));
+        sub = sub_buf;
+      } else {
+        sub = "Plugged in";
+      }
+      break;
+    case CTRL_ROW_LIMIT_UP:
+    case CTRL_ROW_LIMIT_DOWN:
+      if (s_charge_limit >= 0) {
+        snprintf(sub_buf, sizeof(sub_buf), "Limit %d%%", s_charge_limit);
+        sub = sub_buf;
+      }
+      break;
+    case CTRL_ROW_REFRESH:
+      fmt_footer_line(&st, current_age_sec(), sub_buf, sizeof(sub_buf));
+      sub = sub_buf;
+      break;
+    default:
+      break;
+  }
+  menu_cell_basic_draw(gctx, cell, label, sub, mc_icon(row, dark));
 }
 
 // Transient "…ing" overlay shown after a row is selected.
@@ -734,17 +901,18 @@ static void mc_select(MenuLayer *ml, MenuIndex *idx, void *ctx) {
   ControlsRow rows[CONTROLS_MAX_ROWS];
   int n = mc_rows(rows);
   if (idx->row >= n) return;
+  haptic_tap();
   ControlsRow row = rows[idx->row];
   VehicleState st = current_state();
   // The charge row toggles Start/Stop based on the current charging state.
   if (row == CTRL_ROW_CHARGE) {
     send_command((TeslaCommand)charge_toggle_cmd(&st), 0);
-    show_status(st.charging == CHARGE_CHARGING ? "Stopping…" : "Starting…", 0);
+    show_toast(st.charging == CHARGE_CHARGING ? "Stopping…" : "Starting…", 0, false, true);
     return;
   }
   // send_command attaches TEMP_DELTA only for temp rows; a 0 delta is ignored.
   send_command((TeslaCommand)controls_row_cmd(row), controls_row_temp_delta(row));
-  show_status(mc_status(row), 0);
+  show_toast(mc_status(row), 0, false, true);
 }
 
 static void controls_window_load(Window *w) {
@@ -771,9 +939,12 @@ static void controls_window_load(Window *w) {
   menu_layer_set_highlight_colors(s_controls_menu, GColorWhite, GColorBlack);
 #endif
   layer_add_child(root, menu_layer_get_layer(s_controls_menu));
+  s_controls_toast_layer = create_toast_layer(root);
 }
 
 static void controls_window_unload(Window *w) {
+  layer_destroy(s_controls_toast_layer);
+  s_controls_toast_layer = NULL;
   menu_layer_destroy(s_controls_menu);
   s_controls_menu = NULL;
 }
@@ -801,7 +972,9 @@ static void send_command(TeslaCommand cmd, int arg) {
   DictionaryIterator *it;
   AppMessageResult r = app_message_outbox_begin(&it);
   if (r != APP_MSG_OK) {
-    show_status("Phone busy", 1500);
+    vibes_long_pulse();
+    light_enable_interaction();
+    show_toast("Phone busy", 1800, true, false);
     return;
   }
   // TeslaCommand is a narrow enum: arm-none-eabi-gcc defaults to -fshort-enums,
@@ -823,15 +996,21 @@ static void inbox_received(DictionaryIterator *it, void *ctx) {
   if ((t = dict_find(it, KEY_ERROR))) {
     strncpy(s_error, t->value->cstring, sizeof(s_error) - 1);
     s_error[sizeof(s_error) - 1] = '\0';
-    show_status(s_error, 2500);
     vibes_long_pulse();                 // a longer buzz flags something needing attention
+    light_enable_interaction();
+    show_toast(s_error, 2800, true, false);
     return;
   }
   if ((t = dict_find(it, KEY_STATUS))) {
-    // A short human string confirming a command landed. A confirmation (not an
-    // in-progress "…ing" message) earns a short success buzz.
-    show_status(t->value->cstring, 1500);
-    if (status_is_confirmation(t->value->cstring)) vibes_short_pulse();
+    const char *msg = t->value->cstring;
+    if (status_is_confirmation(msg)) {
+      vibes_double_pulse();
+      light_enable_interaction();
+      show_toast(msg, 1600, false, false);
+    } else {
+      haptic_wake();
+      show_toast(msg, 0, false, true);
+    }
   }
   if ((t = dict_find(it, KEY_BATTERY)))     { s_battery = t->value->int32; got_state = true;
                                               animate_battery_to(s_battery); }
@@ -863,26 +1042,29 @@ static void inbox_received(DictionaryIterator *it, void *ctx) {
   }
 
   if (got_state) {
+    s_last_updated = time(NULL);
     save_state();                                     // cache for the next cold launch
     if (s_card_layer) layer_mark_dirty(s_card_layer);
     update_action_bar_icons();                        // lock/climate glyph follows state
     if (s_controls_menu) menu_layer_reload_data(s_controls_menu);
-    // A fresh state read means any in-flight "Refreshing…/…ing" overlay is done.
-    // Refresh replies carry no STATUS, so without this the overlay (shown with
-    // dismiss_ms=0) would stay up forever and swallow further button presses.
-    if (s_status_timer) { app_timer_cancel(s_status_timer); s_status_timer = NULL; }
-    dismiss_status(NULL);
+    // Only dismiss an in-flight spinner; keep timed confirmations readable for
+    // their full duration so refreshAfterCommand never cuts them off at 800ms.
+    if (s_toast_visible && s_toast_is_in_progress) {
+      hide_toast();
+    }
   }
 }
 
 static void inbox_dropped(AppMessageResult reason, void *ctx) {
-  show_status("Msg dropped", 1500);
   vibes_long_pulse();
+  light_enable_interaction();
+  show_toast("Msg dropped", 1800, true, false);
 }
 
 static void outbox_failed(DictionaryIterator *it, AppMessageResult reason, void *ctx) {
-  show_status("Send failed", 1500);
   vibes_long_pulse();
+  light_enable_interaction();
+  show_toast("Send failed", 1800, true, false);
 }
 
 static void outbox_sent(DictionaryIterator *it, void *ctx) {
@@ -998,10 +1180,14 @@ static void main_window_load(Window *w) {
   layer_add_child(root, s_action_bar);
   window_set_click_config_provider(w, action_bar_click_config);
   apply_theme();  // accent bg + icon polarity for the current paint (defaults to ACCENT_COLOR)
+  // Added last so the dark bottom toast draws above both card and action bar.
+  s_main_toast_layer = create_toast_layer(root);
 }
 
 static void main_window_unload(Window *w) {
   animation_unschedule_all();
+  layer_destroy(s_main_toast_layer);
+  s_main_toast_layer = NULL;
   layer_destroy(s_action_bar);
   s_action_bar = NULL;
   layer_destroy(s_card_layer);
@@ -1033,12 +1219,12 @@ static void init(void) {
   });
 
   window_stack_push(s_main_window, true);
-
-  // Pull initial state once JS is ready (JS also auto-refreshes on 'ready')
-  send_command(CMD_REFRESH, 0);
+  // Note: JS 'ready' handler performs the initial refreshState() — no duplicate
+  // CMD_REFRESH sent here.
 }
 
 static void deinit(void) {
+  cancel_toast_timers();
   connection_service_unsubscribe();
   if (s_controls_window) window_destroy(s_controls_window);
   window_destroy(s_main_window);

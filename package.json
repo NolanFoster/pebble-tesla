@@ -23,7 +23,7 @@
     "sdkVersion": "3",
     "enableMultiJS": true,
     "capabilities": ["configurable"],
-    "targetPlatforms": ["basalt", "chalk", "diorite", "emery"],
+    "targetPlatforms": ["basalt", "chalk", "diorite", "emery", "flint", "gabbro"],
     "watchapp": {
       "watchface": false
     },

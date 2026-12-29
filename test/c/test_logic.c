@@ -297,6 +297,51 @@ void test_status_header_text(void) {
   TEST_ASSERT_EQUAL_STRING("Bumblebee", status_header_text("Bumblebee"));
 }
 
+void test_climate_compact(void) {
+  char buf[40];
+  VehicleState s = base();
+  s.climate_on = true;
+  fmt_climate_compact(&s, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("AC 21°→22°", buf);
+  s.climate_on = false;
+  fmt_climate_compact(&s, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("AC Off · 21°", buf);
+}
+
+void test_freshness_age(void) {
+  char buf[16];
+  fmt_freshness_age(-1, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("", buf);
+  fmt_freshness_age(0, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("now", buf);
+  fmt_freshness_age(59, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("now", buf);
+  fmt_freshness_age(60, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("1m", buf);
+  fmt_freshness_age(3599, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("59m", buf);
+  fmt_freshness_age(3600, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("1h", buf);
+  fmt_freshness_age(86400, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING(">1d", buf);
+}
+
+void test_footer_line(void) {
+  char buf[40];
+  VehicleState s = base();
+  s.awake = AWAKE_AWAKE;
+  fmt_footer_line(&s, -1, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("Awake", buf);
+  fmt_footer_line(&s, 15, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("Awake · now", buf);
+  s.awake = AWAKE_ASLEEP;
+  fmt_footer_line(&s, 180, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("Asleep · 3m", buf);
+  s.awake = AWAKE_WAITING;
+  fmt_footer_line(&s, 7200, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("Sleep soon · 2h", buf);
+}
+
 void test_small_buffer_is_null_terminated(void) {
   char buf[8];
   VehicleState s = base();
@@ -310,6 +355,9 @@ int main(void) {
   RUN_TEST(test_battery_subtitle);
   RUN_TEST(test_lock_subtitle);
   RUN_TEST(test_climate_subtitle);
+  RUN_TEST(test_climate_compact);
+  RUN_TEST(test_freshness_age);
+  RUN_TEST(test_footer_line);
   RUN_TEST(test_toggle_labels_and_commands);
   RUN_TEST(test_battery_pct_and_range);
   RUN_TEST(test_battery_num);

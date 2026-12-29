@@ -122,7 +122,10 @@ int         charge_toggle_cmd(const VehicleState *s);    // CMD_CHARGE_STOP / CM
 void fmt_battery_subtitle(const VehicleState *s, char *out, size_t n);
 void fmt_lock_subtitle(const VehicleState *s, char *out, size_t n);
 void fmt_climate_subtitle(const VehicleState *s, char *out, size_t n);
+void fmt_climate_compact(const VehicleState *s, char *out, size_t n);
 void fmt_power_subtitle(const VehicleState *s, char *out, size_t n);
+void fmt_freshness_age(int age_sec, char *out, size_t n);
+void fmt_footer_line(const VehicleState *s, int age_sec, char *out, size_t n);
 
 // Charging footer, e.g. "Charging · 1h20m", "Charging" (eta unknown) or
 // "Charge complete". Writes "" when not charging/complete. `charge_show_status`
