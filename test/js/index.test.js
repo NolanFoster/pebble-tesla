@@ -31,7 +31,11 @@ afterEach(function () {
 describe('getConfig', function () {
   test('defaults when storage empty', function () {
     var m = load({});
-    expect(m.getConfig()).toEqual({ token: '', vin: '', useFahrenheit: false, useKm: false, showClock: true, lastTarget: 21, lastLimit: 80 });
+    expect(m.getConfig()).toEqual({
+      token: '', vin: '', useFahrenheit: false, useKm: false, showClock: true,
+      confirmFrunk: true, confirmUnlock: false, vehicles: [],
+      lastTarget: 21, lastLimit: 80
+    });
   });
 
   test('parses use_f and last_target', function () {
@@ -234,7 +238,8 @@ describe('refreshState', function () {
     expect(global.Pebble.sendAppMessage).toHaveBeenCalledWith({
       BATTERY: 84, RANGE: 240, LOCKED: 1, CLIMATE_ON: 1,
       INSIDE_TEMP: 21, TARGET_TEMP: 22, ONLINE: 1, AWAKE: 1, NAME: 'Bumblebee',
-      CHARGING: -1, CHARGE_LIMIT: -1, CHARGE_TIME: -1, DIST_UNIT: 0, SHOW_CLOCK: 1
+      CHARGING: -1, CHARGE_LIMIT: -1, CHARGE_TIME: -1, DIST_UNIT: 0, SHOW_CLOCK: 1,
+      TEMP_UNIT: 0, SAFETY_FLAGS: 1, EXTRA_FLAGS: 0, CHARGE_KW: -1, OUTSIDE_TEMP: -999
     }, expect.any(Function), expect.any(Function));
     expect(global.localStorage.getItem('last_target')).toBe('22'); // stored in °C
   });
@@ -694,5 +699,113 @@ describe('buildConfigHtml', function () {
     var html = m.buildConfigHtml({ token: '', vin: '5YJ3"><script>', useFahrenheit: false });
     expect(html).toContain('value="5YJ3&quot;&gt;&lt;script&gt;"');
     expect(html).not.toContain('value="5YJ3"><script>"');
+  });
+
+  test('includes Fetch Vehicles auto-discovery, Test Connection, and safety checkboxes', function () {
+    var m = load({});
+    var html = m.buildConfigHtml({
+      token: 'tok', vin: '5YJ3', useFahrenheit: true,
+      confirmFrunk: true, confirmUnlock: true,
+      vehicles: [{ vin: '5YJ3', name: 'Model Y', state: 'online' }]
+    });
+    expect(html).toContain('https://api.tessie.com/vehicles');
+    expect(html).toContain('Fetch Vehicles');
+    expect(html).toContain('Test Connection');
+    expect(html).toContain('id="confirmfrunk"');
+    expect(html).toContain('id="confirmunlock"');
+    expect(html).toContain('Model Y');
+  });
+});
+
+describe('extractExtraFlags', function () {
+  test('encodes sentry, defrost, doors, frunk, trunk, and windows into bitmask', function () {
+    var m = load(CONFIGURED);
+    expect(m.extractExtraFlags({})).toBe(0);
+    expect(m.extractExtraFlags({
+      vehicle_state: { sentry_mode: true, df: 1, ft: 1, rt: 1, fd_window: 1 },
+      climate_state: { is_front_defroster_on: true }
+    })).toBe(1 | 2 | 4 | 8 | 16 | 32);
+  });
+});
+
+describe('setExactTemperature and Phase 2 commands', function () {
+  test('converts Fahrenheit target to 0.5°C rounded Celsius and clamps', function () {
+    var m = load(Object.assign({ use_f: '1', last_target: '21' }, CONFIGURED));
+    m.setExactTemperature(72);
+    ackStatus('awake');
+    var xhr = global.XMLHttpRequest.last();
+    expect(xhr.url).toContain('/command/set_temperatures?temperature=22');
+    xhr.respond(200, { result: true });
+    expect(global.Pebble.sendAppMessage).toHaveBeenCalledWith(
+      { STATUS: 'Set 72°F' }, expect.any(Function), expect.any(Function));
+  });
+
+  test('clamps Celsius target to [15, 28]', function () {
+    var m = load(Object.assign({ use_f: '0' }, CONFIGURED));
+    m.setExactTemperature(40);
+    ackStatus('awake');
+    expect(global.XMLHttpRequest.last().url).toContain('/command/set_temperatures?temperature=28');
+  });
+
+  test('preserves 0.5°C precision through pushState and polls until within 0.25°C', function () {
+    jest.useFakeTimers();
+    var m = load(Object.assign({ use_f: '1', last_target: '21' }, CONFIGURED));
+    m.setExactTemperature(71); // 21.5°C
+    ackStatus('awake');
+    var cmd = global.XMLHttpRequest.last();
+    expect(cmd.url).toContain('/command/set_temperatures?temperature=21.5');
+    expect(global.localStorage.getItem('last_target')).toBe('21.5');
+    cmd.respond(200, { result: true });
+
+    // First post-command poll still reports old 21°C -> must NOT settle early
+    jest.advanceTimersByTime(800);
+    var firstPoll = global.XMLHttpRequest.last();
+    firstPoll.respond(200, { climate_state: { driver_temp_setting: 21 } });
+    var countAfterFirst = global.XMLHttpRequest.instances.length;
+
+    // Retry fires after 1500ms and receives 21.5°C -> displayed as 71°F
+    jest.advanceTimersByTime(1500);
+    expect(global.XMLHttpRequest.instances.length).toBe(countAfterFirst + 1);
+    global.Pebble.sendAppMessage.mockClear();
+    global.XMLHttpRequest.last().respond(200, { climate_state: { driver_temp_setting: 21.5 } });
+    expect(global.Pebble.sendAppMessage.mock.calls[0][0].TARGET_TEMP).toBe(71);
+    expect(global.localStorage.getItem('last_target')).toBe('21.5');
+  });
+
+  test('forwards Phase 2 telemetry keys on pushState', function () {
+    var m = load(Object.assign({ use_f: '1', confirm_frunk: '1', confirm_unlock: '1' }, CONFIGURED));
+    m.refreshState();
+    ackStatus('awake');
+    global.XMLHttpRequest.last().respond(200, {
+      state: 'online',
+      charge_state: { battery_level: 62, battery_range: 178, charging_state: 'Charging', charger_power: 7.4, time_to_full_charge: 0.63 },
+      climate_state: { inside_temp: 21, driver_temp_setting: 22, outside_temp: 18, is_climate_on: true, is_front_defroster_on: true },
+      vehicle_state: { locked: true, sentry_mode: true, fd_window: 1 }
+    });
+    var dict = global.Pebble.sendAppMessage.mock.calls[0][0];
+    expect(dict.TEMP_UNIT).toBe(1);
+    expect(dict.SAFETY_FLAGS).toBe(3);
+    expect(dict.EXTRA_FLAGS).toBe(1 | 2 | 32);
+    expect(dict.CHARGE_KW).toBe(7);
+    expect(dict.OUTSIDE_TEMP).toBe(64);
+  });
+
+  var p2Cases = [
+    [16, '/command/enable_sentry'],
+    [17, '/command/disable_sentry'],
+    [18, '/command/start_max_defrost'],
+    [19, '/command/stop_max_defrost'],
+    [20, '/command/vent_windows'],
+    [21, '/command/close_windows'],
+    [22, '/command/flash'],
+    [23, '/command/honk']
+  ];
+  p2Cases.forEach(function (c) {
+    test('Phase 2 cmd ' + c[0] + ' -> ' + c[1], function () {
+      var m = load(CONFIGURED);
+      m.handleCommand(c[0]);
+      ackStatus('awake');
+      expect(global.XMLHttpRequest.last().url).toContain(c[1]);
+    });
   });
 });

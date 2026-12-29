@@ -6,7 +6,7 @@
 #include <string.h>
 
 bool cmd_has_temp_delta(int cmd) {
-  return cmd == CMD_TEMP_UP || cmd == CMD_TEMP_DOWN;
+  return cmd == CMD_TEMP_UP || cmd == CMD_TEMP_DOWN || cmd == CMD_SET_TEMP;
 }
 
 int controls_menu_rows(const VehicleState *s, ControlsRow *rows, int max) {
@@ -28,6 +28,45 @@ int controls_menu_rows(const VehicleState *s, ControlsRow *rows, int max) {
   return n;
 }
 
+const char *controls_section_title(int section) {
+  switch (section) {
+    case 0: return "Access & Security";
+    case 1: return "Climate";
+    case 2: return "Charging";
+    case 3: return "Find & Utility";
+    default: return "";
+  }
+}
+
+int controls_section_rows(const VehicleState *s, int section, ControlsRow *rows, int max) {
+  int n = 0;
+  switch (section) {
+    case 0: // Access & Security
+      if (s->awake == AWAKE_ASLEEP && n < max) rows[n++] = CTRL_ROW_WAKE;
+      if (n < max) rows[n++] = CTRL_ROW_FRUNK;
+      if (n < max) rows[n++] = CTRL_ROW_TRUNK;
+      if (n < max) rows[n++] = CTRL_ROW_SENTRY;
+      if (n < max) rows[n++] = CTRL_ROW_WINDOWS;
+      break;
+    case 1: // Climate
+      if (n < max) rows[n++] = CTRL_ROW_SET_TEMP;
+      if (n < max) rows[n++] = CTRL_ROW_DEFROST;
+      break;
+    case 2: // Charging
+      if (n < max) rows[n++] = CTRL_ROW_CHARGE_PORT;
+      if (charge_is_connected(s) && n < max) rows[n++] = CTRL_ROW_CHARGE;
+      if (n < max) rows[n++] = CTRL_ROW_LIMIT_UP;
+      if (n < max) rows[n++] = CTRL_ROW_LIMIT_DOWN;
+      break;
+    case 3: // Find & Utility
+      if (n < max) rows[n++] = CTRL_ROW_FLASH;
+      if (n < max) rows[n++] = CTRL_ROW_HONK;
+      if (n < max) rows[n++] = CTRL_ROW_REFRESH;
+      break;
+  }
+  return n;
+}
+
 const char *controls_row_label(ControlsRow row) {
   switch (row) {
     case CTRL_ROW_WAKE:        return "Wake";
@@ -40,6 +79,12 @@ const char *controls_row_label(ControlsRow row) {
     case CTRL_ROW_LIMIT_UP:    return "Limit +5%";
     case CTRL_ROW_LIMIT_DOWN:  return "Limit -5%";
     case CTRL_ROW_REFRESH:     return "Refresh";
+    case CTRL_ROW_SET_TEMP:    return "Set Temp";
+    case CTRL_ROW_SENTRY:      return "Sentry Mode";    // dynamic; see sentry_toggle_label
+    case CTRL_ROW_DEFROST:     return "Max Defrost";    // dynamic; see defrost_toggle_label
+    case CTRL_ROW_WINDOWS:     return "Vent Windows";   // dynamic; see windows_toggle_label
+    case CTRL_ROW_FLASH:       return "Flash Lights";
+    case CTRL_ROW_HONK:        return "Honk Horn";
   }
   return "";
 }
@@ -56,8 +101,94 @@ int controls_row_cmd(ControlsRow row) {
     case CTRL_ROW_LIMIT_UP:    return CMD_LIMIT_UP;
     case CTRL_ROW_LIMIT_DOWN:  return CMD_LIMIT_DOWN;
     case CTRL_ROW_REFRESH:     return CMD_REFRESH;
+    case CTRL_ROW_SET_TEMP:    return CMD_SET_TEMP;
+    case CTRL_ROW_SENTRY:      return CMD_SENTRY_ON;    // dynamic; see sentry_toggle_cmd
+    case CTRL_ROW_DEFROST:     return CMD_DEFROST_ON;   // dynamic; see defrost_toggle_cmd
+    case CTRL_ROW_WINDOWS:     return CMD_VENT_WINDOWS; // dynamic; see windows_toggle_cmd
+    case CTRL_ROW_FLASH:       return CMD_FLASH_LIGHTS;
+    case CTRL_ROW_HONK:        return CMD_HONK_HORN;
   }
   return CMD_REFRESH;
+}
+
+int clamp_display_temp(int temp, bool use_f) {
+  int lo = use_f ? 59 : 15;
+  int hi = use_f ? 82 : 28;
+  if (temp < lo) return lo;
+  if (temp > hi) return hi;
+  return temp;
+}
+
+bool cmd_requires_hold(int cmd, uint8_t safety_flags) {
+  if (cmd == CMD_FRUNK  && (safety_flags & SAFETY_CONFIRM_FRUNK))  return true;
+  if (cmd == CMD_UNLOCK && (safety_flags & SAFETY_CONFIRM_UNLOCK)) return true;
+  return false;
+}
+
+void fmt_open_alert(uint8_t extra_flags, char *out, size_t n) {
+  if      (extra_flags & EXTRA_DOOR_OPEN)   snprintf(out, n, "DOOR OPEN");
+  else if (extra_flags & EXTRA_FRUNK_OPEN)  snprintf(out, n, "FRUNK OPEN");
+  else if (extra_flags & EXTRA_TRUNK_OPEN)  snprintf(out, n, "TRUNK OPEN");
+  else if (extra_flags & EXTRA_WINDOW_OPEN) snprintf(out, n, "WINDOW OPEN");
+  else                                      snprintf(out, n, "%s", "");
+}
+
+void fmt_lock_detail(const VehicleState *s, bool compact, char *out, size_t n) {
+  const char *base = s->locked ? "Locked" : "Unlocked";
+  if (s->extra_flags & EXTRA_SENTRY_ON) {
+    snprintf(out, n, compact ? "%s [S]" : "%s · Sentry", base);
+  } else {
+    snprintf(out, n, "%s", base);
+  }
+}
+
+void fmt_climate_detail(const VehicleState *s, bool compact, char *out, size_t n) {
+  if (s->extra_flags & EXTRA_DEFROST_ON) {
+    snprintf(out, n, "Defrost · %d°", s->target_temp);
+  } else if (compact) {
+    fmt_climate_compact(s, out, n);
+  } else {
+    fmt_climate_subtitle(s, out, n);
+  }
+}
+
+void fmt_charge_detail(const VehicleState *s, char *out, size_t n) {
+  if (s->charging == CHARGE_CHARGING && s->charge_kw > 0) {
+    int m = s->charge_eta;
+    if (m > 0) {
+      int h = m / 60, mm = m % 60;
+      if (h > 0) snprintf(out, n, "%dkW · %dh%02dm", s->charge_kw, h, mm);
+      else       snprintf(out, n, "%dkW · %dm", s->charge_kw, mm);
+    } else {
+      snprintf(out, n, "Charging · %dkW", s->charge_kw);
+    }
+    return;
+  }
+  fmt_charge_subtitle(s, out, n);
+}
+
+const char *sentry_toggle_label(const VehicleState *s) {
+  return (s->extra_flags & EXTRA_SENTRY_ON) ? "Sentry Off" : "Sentry On";
+}
+
+int sentry_toggle_cmd(const VehicleState *s) {
+  return (s->extra_flags & EXTRA_SENTRY_ON) ? CMD_SENTRY_OFF : CMD_SENTRY_ON;
+}
+
+const char *defrost_toggle_label(const VehicleState *s) {
+  return (s->extra_flags & EXTRA_DEFROST_ON) ? "Defrost Off" : "Max Defrost";
+}
+
+int defrost_toggle_cmd(const VehicleState *s) {
+  return (s->extra_flags & EXTRA_DEFROST_ON) ? CMD_DEFROST_OFF : CMD_DEFROST_ON;
+}
+
+const char *windows_toggle_label(const VehicleState *s) {
+  return (s->extra_flags & EXTRA_WINDOW_OPEN) ? "Close Windows" : "Vent Windows";
+}
+
+int windows_toggle_cmd(const VehicleState *s) {
+  return (s->extra_flags & EXTRA_WINDOW_OPEN) ? CMD_CLOSE_WINDOWS : CMD_VENT_WINDOWS;
 }
 
 int controls_row_temp_delta(ControlsRow row) {

@@ -21,6 +21,11 @@
 #define KEY_CHARGE_TIME  MESSAGE_KEY_CHARGE_TIME
 #define KEY_DIST_UNIT    MESSAGE_KEY_DIST_UNIT
 #define KEY_SHOW_CLOCK   MESSAGE_KEY_SHOW_CLOCK
+#define KEY_TEMP_UNIT    MESSAGE_KEY_TEMP_UNIT
+#define KEY_SAFETY_FLAGS MESSAGE_KEY_SAFETY_FLAGS
+#define KEY_EXTRA_FLAGS  MESSAGE_KEY_EXTRA_FLAGS
+#define KEY_CHARGE_KW    MESSAGE_KEY_CHARGE_KW
+#define KEY_OUTSIDE_TEMP MESSAGE_KEY_OUTSIDE_TEMP
 
 // ---- Command codes (TeslaCommand enum) come from logic.h ----
 
@@ -36,7 +41,12 @@ static int      s_awake       = AWAKE_UNKNOWN;
 static int      s_charging    = CHARGE_UNKNOWN;  // ChargeState
 static int      s_charge_limit = -1;             // target percent, <0 unknown
 static int      s_charge_eta  = -1;              // minutes to limit while charging
+static int      s_charge_kw   = -1;              // charger power kW, <0 unknown
+static int      s_outside_temp = -999;           // outside temp in display units, -999 unknown
 static bool     s_dist_km     = false;           // render range in km (else miles)
+static bool     s_use_f       = false;           // display temps in °F (else °C)
+static uint8_t  s_safety_flags = SAFETY_DEFAULT; // SAFETY_CONFIRM_* bitmask
+static uint8_t  s_extra_flags = 0;               // EXTRA_* bitmask
 static bool     s_show_clock  = true;            // show the current time atop the card
 static bool     s_connected   = true;            // phone (PebbleKit JS) reachable
 static time_t   s_last_updated = 0;              // epoch seconds of last state sync
@@ -70,6 +80,24 @@ static Window      *s_controls_window;   // "More Controls" sub-window (select b
 static MenuLayer   *s_controls_menu;
 static Layer       *s_controls_toast_layer;
 
+// Inline Climate & Temp Stepper sub-window (long-press Down or Climate -> Set Temp)
+static Window      *s_temp_window;
+static Layer       *s_temp_layer;
+static Layer       *s_temp_toast_layer;
+static int          s_stepper_temp = 21;
+static bool         s_stepper_dirty = false;
+static AppTimer    *s_temp_debounce_timer = NULL;
+
+// Hold-to-confirm safety guard sub-window (Frunk / optional Unlock)
+static Window      *s_hold_window;
+static Layer       *s_hold_layer;
+static TeslaCommand s_hold_cmd = CMD_FRUNK;
+static char         s_hold_title[28] = "";
+static char         s_hold_sub[36] = "";
+static char         s_hold_sending_msg[36] = "";
+static int          s_hold_pct = 0;
+static AppTimer    *s_hold_timer = NULL;
+
 static Layer       *s_main_toast_layer;  // non-blocking dark bottom toast on main window
 
 // Non-blocking bottom toast state (replaces the old full-screen white Window)
@@ -92,6 +120,9 @@ static int          s_anim_to   = 0;
 static void send_command(TeslaCommand cmd, int arg);
 static void update_action_bar_icons(void);
 static void push_controls_window(void);
+static void push_temp_window(void);
+static void push_hold_window(TeslaCommand cmd, const char *title,
+                             const char *sub, const char *sending_msg);
 static void apply_theme(void);
 static void update_clock_subscription(void);
 
@@ -117,6 +148,7 @@ static void haptic_wake(void) {
 static void mark_toast_layers_dirty(void) {
   if (s_main_toast_layer) layer_mark_dirty(s_main_toast_layer);
   if (s_controls_toast_layer) layer_mark_dirty(s_controls_toast_layer);
+  if (s_temp_toast_layer) layer_mark_dirty(s_temp_toast_layer);
 }
 
 static void cancel_toast_timers(void) {
@@ -259,6 +291,8 @@ static VehicleState current_state(void) {
     .awake = s_awake,
     .charging = s_charging, .charge_limit = s_charge_limit,
     .charge_eta = s_charge_eta, .dist_km = s_dist_km,
+    .charge_kw = s_charge_kw, .outside_temp = s_outside_temp,
+    .use_f = s_use_f, .extra_flags = s_extra_flags,
   };
 }
 
@@ -272,14 +306,15 @@ static VehicleState current_state(void) {
 // invalidates an old layout rather than reading it back wrong.
 // ---------------------------------------------------------------------------
 #define PERSIST_KEY_STATE   1
-#define PERSIST_VERSION      5   // bump when the struct layout changes
+#define PERSIST_VERSION      6   // bump when the struct layout changes
 
 typedef struct {
   int32_t version;
   int32_t battery, range, inside_temp, target_temp, awake, paint;
-  int32_t charging, charge_limit, charge_eta;
+  int32_t charging, charge_limit, charge_eta, charge_kw, outside_temp;
   int32_t updated_at;
   uint8_t locked, climate_on, online, dist_km, show_clock;
+  uint8_t use_f, safety_flags, extra_flags;
   char    name[100];
 } PersistState;
 
@@ -290,9 +325,11 @@ static void save_state(void) {
     .inside_temp = s_inside_temp, .target_temp = s_target_temp,
     .awake = s_awake, .paint = s_paint,
     .charging = s_charging, .charge_limit = s_charge_limit, .charge_eta = s_charge_eta,
+    .charge_kw = s_charge_kw, .outside_temp = s_outside_temp,
     .updated_at = (int32_t)s_last_updated,
     .locked = s_locked, .climate_on = s_climate_on, .online = s_online,
     .dist_km = s_dist_km, .show_clock = s_show_clock,
+    .use_f = s_use_f, .safety_flags = s_safety_flags, .extra_flags = s_extra_flags,
   };
   strncpy(p.name, s_name, sizeof(p.name) - 1);
   p.name[sizeof(p.name) - 1] = '\0';
@@ -310,9 +347,11 @@ static bool load_state(void) {
   s_inside_temp = p.inside_temp; s_target_temp = p.target_temp;
   s_awake = p.awake; s_paint = p.paint;
   s_charging = p.charging; s_charge_limit = p.charge_limit; s_charge_eta = p.charge_eta;
+  s_charge_kw = p.charge_kw; s_outside_temp = p.outside_temp;
   s_last_updated = (time_t)p.updated_at;
   s_locked = p.locked; s_climate_on = p.climate_on; s_online = p.online;
   s_dist_km = p.dist_km; s_show_clock = p.show_clock;
+  s_use_f = p.use_f; s_safety_flags = p.safety_flags; s_extra_flags = p.extra_flags;
   strncpy(s_name, p.name, sizeof(s_name) - 1);
   s_name[sizeof(s_name) - 1] = '\0';
   s_anim_pct = s_battery;   // snap the gauge to the cached level (no sweep-up)
@@ -611,36 +650,36 @@ static void card_update_proc(Layer *layer, GContext *gctx) {
   const int16_t pitch = rows_h / n_rows;
   const int16_t row_h = pitch < 22 ? pitch : 22;
 
-  // Doors (lock state): green when secured, ochre when open. The color names
-  // live only in the color arm so 1-bit builds (where they're undefined and
-  // the dot is drawn black) still compile.
-  fmt_lock_subtitle(&st, line, sizeof(line));
+  // Doors (lock state + Sentry badge): green when secured, ochre when open.
+  fmt_lock_detail(&st, content.size.w < 120, line, sizeof(line));
   draw_status_row(gctx, content, y, row_h,
     PBL_IF_COLOR_ELSE(st.locked ? GColorArmyGreen : GColorChromeYellow, GColorBlack),
     st.locked, line, f_body);
   y += pitch;
 
-  // Climate: compact format on narrow cards (< 120px) so the target temp never
-  // truncates on 144px watches (basalt/diorite/flint) or chalk.
-  if (content.size.w < 120) {
-    fmt_climate_compact(&st, line, sizeof(line));
-  } else {
-    fmt_climate_subtitle(&st, line, sizeof(line));
-  }
+  // Climate (with Defrost indicator): compact format on narrow cards (< 120px)
+  // so the target temp never truncates on 144px watches or chalk.
+  fmt_climate_detail(&st, content.size.w < 120, line, sizeof(line));
   draw_status_row(gctx, content, y, row_h,
-    PBL_IF_COLOR_ELSE(st.climate_on ? GColorOrange : GColorWindsorTan, GColorBlack),
-    st.climate_on, line, f_body);
+    PBL_IF_COLOR_ELSE((st.extra_flags & EXTRA_DEFROST_ON) ? GColorRed
+                    : st.climate_on ? GColorOrange : GColorWindsorTan, GColorBlack),
+    st.climate_on || (st.extra_flags & EXTRA_DEFROST_ON), line, f_body);
   y += pitch;
 
   // Footer (small) — rectangular displays only; round has no room. Priority:
-  // a lost phone link first (everything else is stale without it), then the
-  // charge status while charging/done, otherwise awake state + freshness age.
+  // phone offline -> open door/frunk/trunk/window alert -> charging kW/ETA ->
+  // awake state + freshness age.
 #if !defined(PBL_ROUND)
+  char alert_buf[24];
+  fmt_open_alert(st.extra_flags, alert_buf, sizeof(alert_buf));
   if (!s_connected) {
     snprintf(line, sizeof(line), "Phone offline");
     graphics_context_set_text_color(gctx, PBL_IF_COLOR_ELSE(GColorChromeYellow, GColorBlack));
+  } else if (alert_buf[0]) {
+    snprintf(line, sizeof(line), "! %s", alert_buf);
+    graphics_context_set_text_color(gctx, PBL_IF_COLOR_ELSE(GColorRed, GColorBlack));
   } else if (charge_show_status(&st)) {
-    fmt_charge_subtitle(&st, line, sizeof(line));
+    fmt_charge_detail(&st, line, sizeof(line));
     graphics_context_set_text_color(gctx,
       PBL_IF_COLOR_ELSE(st.charging == CHARGE_CHARGING ? GColorGreen : fg, GColorBlack));
   } else {
@@ -690,7 +729,12 @@ static void action_bar_update_proc(Layer *layer, GContext *ctx) {
 static void ab_up_click(ClickRecognizerRef rec, void *ctx) {
   haptic_tap();
   VehicleState st = current_state();
-  send_command(lock_toggle_cmd(&st), 0);
+  int cmd = lock_toggle_cmd(&st);
+  if (cmd_requires_hold(cmd, s_safety_flags)) {
+    push_hold_window((TeslaCommand)cmd, "UNLOCK DOORS", "Hold to unlock", "Unlocking…");
+    return;
+  }
+  send_command((TeslaCommand)cmd, 0);
   show_toast(s_locked ? "Unlocking…" : "Locking…", 0, false, true);
 }
 
@@ -699,6 +743,11 @@ static void ab_down_click(ClickRecognizerRef rec, void *ctx) {
   VehicleState st = current_state();
   send_command(climate_toggle_cmd(&st), 0);
   show_toast(s_climate_on ? "Climate off…" : "Climate on…", 0, false, true);
+}
+
+static void ab_down_long_click(ClickRecognizerRef rec, void *ctx) {
+  haptic_tap();
+  push_temp_window();
 }
 
 static void ab_select_click(ClickRecognizerRef rec, void *ctx) {
@@ -710,6 +759,7 @@ static void action_bar_click_config(void *ctx) {
   window_single_click_subscribe(BUTTON_ID_UP,     ab_up_click);
   window_single_click_subscribe(BUTTON_ID_SELECT, ab_select_click);
   window_single_click_subscribe(BUTTON_ID_DOWN,   ab_down_click);
+  window_long_click_subscribe(BUTTON_ID_DOWN, 500, ab_down_long_click, NULL);
 }
 
 // Refresh the up/down glyphs to mirror the current lock/climate state. On a
@@ -774,19 +824,333 @@ static void apply_theme(void) { s_ab_accent = GColorWhite; update_action_bar_ico
 #endif
 
 // ---------------------------------------------------------------------------
-// "More Controls" sub-window (opened from the SELECT button)
+// Inline Climate & Temp Stepper sub-window (long-press Down or Set Temp row)
 // ---------------------------------------------------------------------------
-// The visible rows depend on state — the Wake row only appears when the car is
-// asleep — so rebuild the list whenever a callback needs it. The menu reloads
-// on every state update (see inbox_received), so Wake appears/disappears live.
-static int mc_rows(ControlsRow *rows) {
+static void cancel_temp_timer(void) {
+  if (s_temp_debounce_timer) {
+    app_timer_cancel(s_temp_debounce_timer);
+    s_temp_debounce_timer = NULL;
+  }
+}
+
+static void flush_temp_stepper(void) {
+  cancel_temp_timer();
+  if (!s_stepper_dirty) return;
+  s_stepper_dirty = false;
+  char msg[32];
+  snprintf(msg, sizeof(msg), "Setting %d°%s…", s_stepper_temp, s_use_f ? "F" : "C");
+  send_command(CMD_SET_TEMP, s_stepper_temp);
+  show_toast(msg, 0, false, true);
+}
+
+static void temp_debounce_cb(void *ctx) {
+  s_temp_debounce_timer = NULL;
+  flush_temp_stepper();
+}
+
+static void schedule_temp_send(void) {
+  s_stepper_dirty = true;
+  cancel_temp_timer();
+  s_temp_debounce_timer = app_timer_register(1200, temp_debounce_cb, NULL);
+}
+
+static void temp_layer_update_proc(Layer *layer, GContext *gctx) {
+  GRect b = layer_get_bounds(layer);
+  const GColor bg = PBL_IF_COLOR_ELSE(GColorBlack, GColorWhite);
+  const GColor fg = PBL_IF_COLOR_ELSE(GColorWhite, GColorBlack);
+  const GColor dim = PBL_IF_COLOR_ELSE(GColorLightGray, GColorBlack);
+  graphics_context_set_fill_color(gctx, bg);
+  graphics_fill_rect(gctx, b, 0, GCornerNone);
+
+  // Right-side themed action bar (+ / AC / −)
+  GRect ab = GRect(b.size.w - AB_WIDTH, 0, AB_WIDTH, b.size.h);
+  graphics_context_set_fill_color(gctx, s_ab_accent);
+  graphics_fill_rect(gctx, ab, 0, GCornerNone);
+  graphics_context_set_text_color(gctx, PBL_IF_COLOR_ELSE(s_dark_fg ? GColorBlack : GColorWhite, GColorBlack));
+  GFont f_btn = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
+  GFont f_sm  = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
+  graphics_draw_text(gctx, "+", f_btn, GRect(ab.origin.x, AB_ICON_EDGE_PAD, ab.size.w, 28),
+    GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+  graphics_draw_text(gctx, "AC", f_sm, GRect(ab.origin.x, b.size.h / 2 - 9, ab.size.w, 18),
+    GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+  graphics_draw_text(gctx, "−", f_btn, GRect(ab.origin.x, b.size.h - 28 - AB_ICON_EDGE_PAD, ab.size.w, 28),
+    GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+
+#if defined(PBL_ROUND)
+  const int16_t left_m = (b.size.w >= 240) ? 18 : 10;
+  GRect content = GRect(left_m, 0, b.size.w - AB_WIDTH - 4 - left_m, b.size.h);
+#else
+  GRect content = GRect(6, 0, b.size.w - AB_WIDTH - 12, b.size.h);
+#endif
+  const bool is_large = (b.size.h >= 200);
+  int16_t cy = b.size.h / 2;
+
+  graphics_context_set_text_color(gctx, dim);
+  graphics_draw_text(gctx, "CABIN TEMP", fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+    GRect(content.origin.x, cy - (is_large ? 66 : 56), content.size.w, 18),
+    GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+
+  char num[16];
+  snprintf(num, sizeof(num), "%d", s_stepper_temp);
+  graphics_context_set_text_color(gctx, fg);
+  graphics_draw_text(gctx, num,
+    fonts_get_system_font(is_large ? FONT_KEY_LECO_42_NUMBERS : FONT_KEY_LECO_38_BOLD_NUMBERS),
+    GRect(content.origin.x, cy - (is_large ? 36 : 30), content.size.w, is_large ? 46 : 40),
+    GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+
+  char info[40];
+  if (s_outside_temp > -900) {
+    snprintf(info, sizeof(info), "°%s · In %d° Out %d°",
+             s_use_f ? "F" : "C", s_inside_temp, s_outside_temp);
+  } else {
+    snprintf(info, sizeof(info), "°%s · Inside %d°", s_use_f ? "F" : "C", s_inside_temp);
+  }
+  graphics_draw_text(gctx, info, fonts_get_system_font(FONT_KEY_GOTHIC_14),
+    GRect(content.origin.x, cy + (is_large ? 16 : 14), content.size.w, 18),
+    GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+
+  const bool defrost = (s_extra_flags & EXTRA_DEFROST_ON) != 0;
+  snprintf(info, sizeof(info), "%s%s",
+           s_climate_on ? "AC On" : "AC Off", defrost ? " · Defrost" : "");
+#if defined(PBL_COLOR)
+  graphics_context_set_text_color(gctx, defrost ? GColorRed : s_climate_on ? GColorOrange : dim);
+#else
+  graphics_context_set_text_color(gctx, GColorBlack);
+#endif
+  graphics_draw_text(gctx, info, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
+    GRect(content.origin.x, cy + (is_large ? 36 : 32), content.size.w, 22),
+    GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+
+  graphics_context_set_text_color(gctx, dim);
+  graphics_draw_text(gctx, "Hold SEL: Defrost", fonts_get_system_font(FONT_KEY_GOTHIC_14),
+    GRect(content.origin.x, cy + (is_large ? 60 : 54), content.size.w, 18),
+    GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+}
+
+static void temp_up_click(ClickRecognizerRef rec, void *ctx) {
+  haptic_tap();
+  s_stepper_temp = clamp_display_temp(s_stepper_temp + 1, s_use_f);
+  schedule_temp_send();
+  if (s_temp_layer) layer_mark_dirty(s_temp_layer);
+}
+
+static void temp_down_click(ClickRecognizerRef rec, void *ctx) {
+  haptic_tap();
+  s_stepper_temp = clamp_display_temp(s_stepper_temp - 1, s_use_f);
+  schedule_temp_send();
+  if (s_temp_layer) layer_mark_dirty(s_temp_layer);
+}
+
+static void temp_select_click(ClickRecognizerRef rec, void *ctx) {
+  haptic_tap();
   VehicleState st = current_state();
-  return controls_menu_rows(&st, rows, CONTROLS_MAX_ROWS);
+  send_command((TeslaCommand)climate_toggle_cmd(&st), 0);
+  show_toast(s_climate_on ? "Climate off…" : "Climate on…", 0, false, true);
+}
+
+static void temp_select_long_click(ClickRecognizerRef rec, void *ctx) {
+  haptic_tap();
+  VehicleState st = current_state();
+  bool turn_on = (st.extra_flags & EXTRA_DEFROST_ON) == 0;
+  send_command((TeslaCommand)defrost_toggle_cmd(&st), 0);
+  show_toast(turn_on ? "Defrost on…" : "Defrost off…", 0, false, true);
+}
+
+static void temp_click_config(void *ctx) {
+  window_single_click_subscribe(BUTTON_ID_UP, temp_up_click);
+  window_single_click_subscribe(BUTTON_ID_DOWN, temp_down_click);
+  window_single_click_subscribe(BUTTON_ID_SELECT, temp_select_click);
+  window_long_click_subscribe(BUTTON_ID_SELECT, 500, temp_select_long_click, NULL);
+}
+
+static void temp_window_load(Window *w) {
+  Layer *root = window_get_root_layer(w);
+  GRect b = layer_get_bounds(root);
+  window_set_background_color(w, PBL_IF_COLOR_ELSE(GColorBlack, GColorWhite));
+  s_stepper_temp = clamp_display_temp(s_target_temp > 0 ? s_target_temp : (s_use_f ? 70 : 21), s_use_f);
+  s_stepper_dirty = false;
+  s_temp_layer = layer_create(b);
+  layer_set_update_proc(s_temp_layer, temp_layer_update_proc);
+  layer_add_child(root, s_temp_layer);
+  window_set_click_config_provider(w, temp_click_config);
+  s_temp_toast_layer = create_toast_layer(root);
+}
+
+static void temp_window_unload(Window *w) {
+  if (s_stepper_dirty) {
+    flush_temp_stepper();
+  } else {
+    cancel_temp_timer();
+  }
+  layer_destroy(s_temp_toast_layer);
+  s_temp_toast_layer = NULL;
+  layer_destroy(s_temp_layer);
+  s_temp_layer = NULL;
+}
+
+static void push_temp_window(void) {
+  if (!s_temp_window) {
+    s_temp_window = window_create();
+    window_set_window_handlers(s_temp_window, (WindowHandlers){
+      .load = temp_window_load,
+      .unload = temp_window_unload,
+    });
+  }
+  window_stack_push(s_temp_window, true);
+}
+
+// ---------------------------------------------------------------------------
+// Hold-to-confirm safety guard sub-window (Frunk / optional Unlock)
+// ---------------------------------------------------------------------------
+static void cancel_hold_timer(void) {
+  if (s_hold_timer) {
+    app_timer_cancel(s_hold_timer);
+    s_hold_timer = NULL;
+  }
+}
+
+static void hold_tick_cb(void *ctx) {
+  s_hold_timer = NULL;
+  s_hold_pct += 10;
+  if (s_hold_pct >= 100) {
+    s_hold_pct = 0;
+    vibes_double_pulse();
+    light_enable_interaction();
+    TeslaCommand cmd = s_hold_cmd;
+    char msg[36];
+    strncpy(msg, s_hold_sending_msg, sizeof(msg) - 1);
+    msg[sizeof(msg) - 1] = '\0';
+    if (s_hold_window) window_stack_remove(s_hold_window, true);
+    send_command(cmd, 0);
+    show_toast(msg, 0, false, true);
+    return;
+  }
+  if (s_hold_layer) layer_mark_dirty(s_hold_layer);
+  s_hold_timer = app_timer_register(90, hold_tick_cb, NULL);
+}
+
+static void hold_select_down(ClickRecognizerRef rec, void *ctx) {
+  haptic_tap();
+  s_hold_pct = 10;
+  if (s_hold_layer) layer_mark_dirty(s_hold_layer);
+  cancel_hold_timer();
+  s_hold_timer = app_timer_register(90, hold_tick_cb, NULL);
+}
+
+static void hold_select_up(ClickRecognizerRef rec, void *ctx) {
+  cancel_hold_timer();
+  if (s_hold_pct > 0 && s_hold_pct < 100) {
+    s_hold_pct = 0;
+    if (s_hold_layer) layer_mark_dirty(s_hold_layer);
+  }
+}
+
+static void hold_click_config(void *ctx) {
+  window_raw_click_subscribe(BUTTON_ID_SELECT, hold_select_down, hold_select_up, NULL);
+}
+
+static void hold_layer_update_proc(Layer *layer, GContext *gctx) {
+  GRect b = layer_get_bounds(layer);
+  const GColor bg = PBL_IF_COLOR_ELSE(GColorBlack, GColorWhite);
+  const GColor fg = PBL_IF_COLOR_ELSE(GColorWhite, GColorBlack);
+  graphics_context_set_fill_color(gctx, bg);
+  graphics_fill_rect(gctx, b, 0, GCornerNone);
+
+  const bool is_large = (b.size.h >= 200);
+  const int16_t diam = is_large ? 96 : 74;
+  const int16_t thick = is_large ? 8 : 6;
+  const int16_t cy = b.size.h / 2;
+
+  graphics_context_set_text_color(gctx, PBL_IF_COLOR_ELSE(GColorRed, GColorBlack));
+  graphics_draw_text(gctx, "SAFETY GUARD", fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+    GRect(8, cy - diam / 2 - 28, b.size.w - 16, 18),
+    GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+
+  GRect ring = GRect((b.size.w - diam) / 2, cy - diam / 2, diam, diam);
+#if defined(PBL_COLOR)
+  graphics_context_set_fill_color(gctx, GColorDarkGray);
+  graphics_fill_radial(gctx, ring, GOvalScaleModeFitCircle, thick, 0, TRIG_MAX_ANGLE);
+  if (s_hold_pct > 0) {
+    graphics_context_set_fill_color(gctx, GColorRed);
+    graphics_fill_radial(gctx, ring, GOvalScaleModeFitCircle, thick, 0,
+                         TRIG_MAX_ANGLE * s_hold_pct / 100);
+  }
+#else
+  graphics_context_set_fill_color(gctx, GColorBlack);
+  graphics_fill_radial(gctx, ring, GOvalScaleModeFitCircle, 2, 0, TRIG_MAX_ANGLE);
+  if (s_hold_pct > 0) {
+    graphics_fill_radial(gctx, ring, GOvalScaleModeFitCircle, thick, 0,
+                         TRIG_MAX_ANGLE * s_hold_pct / 100);
+  }
+#endif
+
+  graphics_context_set_text_color(gctx, fg);
+  graphics_draw_text(gctx, s_hold_title, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+    GRect(ring.origin.x + 8, cy - 16, ring.size.w - 16, 34),
+    GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+
+  graphics_draw_text(gctx, s_hold_sub, fonts_get_system_font(FONT_KEY_GOTHIC_14),
+    GRect(8, cy + diam / 2 + 6, b.size.w - 16, 18),
+    GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+
+  graphics_context_set_text_color(gctx, PBL_IF_COLOR_ELSE(GColorLightGray, GColorBlack));
+  graphics_draw_text(gctx, "Hold SEL · BACK cancels", fonts_get_system_font(FONT_KEY_GOTHIC_14),
+    GRect(8, cy + diam / 2 + 24, b.size.w - 16, 18),
+    GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+}
+
+static void hold_window_load(Window *w) {
+  Layer *root = window_get_root_layer(w);
+  GRect b = layer_get_bounds(root);
+  window_set_background_color(w, PBL_IF_COLOR_ELSE(GColorBlack, GColorWhite));
+  s_hold_pct = 0;
+  s_hold_layer = layer_create(b);
+  layer_set_update_proc(s_hold_layer, hold_layer_update_proc);
+  layer_add_child(root, s_hold_layer);
+  window_set_click_config_provider(w, hold_click_config);
+}
+
+static void hold_window_unload(Window *w) {
+  cancel_hold_timer();
+  s_hold_pct = 0;
+  layer_destroy(s_hold_layer);
+  s_hold_layer = NULL;
+}
+
+static void push_hold_window(TeslaCommand cmd, const char *title,
+                             const char *sub, const char *sending_msg) {
+  s_hold_cmd = cmd;
+  strncpy(s_hold_title, title, sizeof(s_hold_title) - 1);
+  s_hold_title[sizeof(s_hold_title) - 1] = '\0';
+  strncpy(s_hold_sub, sub, sizeof(s_hold_sub) - 1);
+  s_hold_sub[sizeof(s_hold_sub) - 1] = '\0';
+  strncpy(s_hold_sending_msg, sending_msg, sizeof(s_hold_sending_msg) - 1);
+  s_hold_sending_msg[sizeof(s_hold_sending_msg) - 1] = '\0';
+  if (!s_hold_window) {
+    s_hold_window = window_create();
+    window_set_window_handlers(s_hold_window, (WindowHandlers){
+      .load = hold_window_load,
+      .unload = hold_window_unload,
+    });
+  }
+  window_stack_push(s_hold_window, true);
+}
+
+// ---------------------------------------------------------------------------
+// "More Controls" grouped sub-window (opened from the SELECT button)
+// ---------------------------------------------------------------------------
+static uint16_t mc_num_sections(MenuLayer *ml, void *ctx) {
+  return CONTROLS_NUM_SECTIONS;
+}
+
+static int mc_sec_rows(uint16_t section, ControlsRow *rows) {
+  VehicleState st = current_state();
+  return controls_section_rows(&st, (int)section, rows, CONTROLS_MAX_ROWS);
 }
 
 static uint16_t mc_num_rows(MenuLayer *ml, uint16_t section, void *ctx) {
   ControlsRow rows[CONTROLS_MAX_ROWS];
-  return (uint16_t)mc_rows(rows);
+  return (uint16_t)mc_sec_rows(section, rows);
 }
 
 static int16_t mc_header_height(MenuLayer *ml, uint16_t section, void *ctx) {
@@ -794,9 +1158,9 @@ static int16_t mc_header_height(MenuLayer *ml, uint16_t section, void *ctx) {
 }
 
 static void mc_draw_header(GContext *gctx, const Layer *cell, uint16_t section, void *ctx) {
-  menu_cell_basic_header_draw(gctx, cell, "More Controls");
+  menu_cell_basic_header_draw(gctx, cell, controls_section_title((int)section));
 #if defined(PBL_COLOR)
-  // Brass "prairie rule" under the header to echo the card ornament.
+  // Brass "prairie rule" under each section header to echo the card ornament.
   GRect cb = layer_get_bounds((Layer *)cell);
   graphics_context_set_fill_color(gctx, GColorBrass);
   graphics_fill_rect(gctx, GRect(cb.origin.x, cb.origin.y + cb.size.h - 2,
@@ -805,7 +1169,6 @@ static void mc_draw_header(GContext *gctx, const Layer *cell, uint16_t section, 
 }
 
 // Per-row glyph (black variant when `dark`, to stay legible on a light accent).
-// The Wake row has no dedicated glyph, so it draws icon-less.
 static GBitmap *mc_icon(ControlsRow row, bool dark) {
   switch (row) {
     case CTRL_ROW_WAKE:        return NULL;
@@ -818,15 +1181,17 @@ static GBitmap *mc_icon(ControlsRow row, bool dark) {
     case CTRL_ROW_LIMIT_UP:    return NULL;
     case CTRL_ROW_LIMIT_DOWN:  return NULL;
     case CTRL_ROW_REFRESH:     return dark ? s_icon_refresh_d   : s_icon_refresh;
+    case CTRL_ROW_SET_TEMP:    return dark ? s_icon_climate_on_d: s_icon_climate_on;
+    case CTRL_ROW_SENTRY:      return dark ? s_icon_locked_d    : s_icon_locked;
+    case CTRL_ROW_DEFROST:     return dark ? s_icon_climate_on_d: s_icon_climate_on;
+    case CTRL_ROW_WINDOWS:     return NULL;
+    case CTRL_ROW_FLASH:       return NULL;
+    case CTRL_ROW_HONK:        return NULL;
   }
   return NULL;
 }
 
 static void mc_draw_row(GContext *gctx, const Layer *cell, MenuIndex *idx, void *ctx) {
-  // The highlighted row paints over the car-color accent. On a light accent
-  // (s_dark_fg) its white glyph would vanish, so use the black variant for just
-  // that row; non-highlighted rows keep white glyphs on the dark menu. The
-  // title text already follows the menu's highlight foreground.
   bool dark = false;
 #if defined(PBL_COLOR)
   if (s_dark_fg) {
@@ -835,18 +1200,43 @@ static void mc_draw_row(GContext *gctx, const Layer *cell, MenuIndex *idx, void 
   }
 #endif
   ControlsRow rows[CONTROLS_MAX_ROWS];
-  int n = mc_rows(rows);
+  int n = mc_sec_rows(idx->section, rows);
   if (idx->row >= n) { menu_cell_basic_draw(gctx, cell, "", NULL, NULL); return; }
   ControlsRow row = rows[idx->row];
-  // The charge row is a state-aware toggle, so its label flips Start/Stop.
   VehicleState st = current_state();
-  const char *label = (row == CTRL_ROW_CHARGE) ? charge_toggle_label(&st)
-                                               : controls_row_label(row);
+  const char *label = controls_row_label(row);
+  if (row == CTRL_ROW_CHARGE)       label = charge_toggle_label(&st);
+  else if (row == CTRL_ROW_SENTRY)  label = sentry_toggle_label(&st);
+  else if (row == CTRL_ROW_DEFROST) label = defrost_toggle_label(&st);
+  else if (row == CTRL_ROW_WINDOWS) label = windows_toggle_label(&st);
+
   char sub_buf[40] = "";
   const char *sub = NULL;
   switch (row) {
     case CTRL_ROW_WAKE:
       sub = "Car is asleep";
+      break;
+    case CTRL_ROW_FRUNK:
+      sub = (s_safety_flags & SAFETY_CONFIRM_FRUNK) ? "Hold to confirm" : "Front cargo";
+      break;
+    case CTRL_ROW_TRUNK:
+      sub = (s_extra_flags & EXTRA_TRUNK_OPEN) ? "Open" : "Rear hatch";
+      break;
+    case CTRL_ROW_SENTRY:
+      sub = (s_extra_flags & EXTRA_SENTRY_ON) ? "Active" : "Off";
+      break;
+    case CTRL_ROW_WINDOWS:
+      sub = (s_extra_flags & EXTRA_WINDOW_OPEN) ? "Window open" : "All closed";
+      break;
+    case CTRL_ROW_SET_TEMP:
+      if (s_target_temp > 0) {
+        snprintf(sub_buf, sizeof(sub_buf), "%d°%s · In %d°",
+                 s_target_temp, s_use_f ? "F" : "C", s_inside_temp);
+        sub = sub_buf;
+      }
+      break;
+    case CTRL_ROW_DEFROST:
+      sub = (s_extra_flags & EXTRA_DEFROST_ON) ? "Active" : "Off";
       break;
     case CTRL_ROW_TEMP_UP:
     case CTRL_ROW_TEMP_DOWN:
@@ -857,7 +1247,7 @@ static void mc_draw_row(GContext *gctx, const Layer *cell, MenuIndex *idx, void 
       break;
     case CTRL_ROW_CHARGE:
       if (charge_show_status(&st)) {
-        fmt_charge_subtitle(&st, sub_buf, sizeof(sub_buf));
+        fmt_charge_detail(&st, sub_buf, sizeof(sub_buf));
         sub = sub_buf;
       } else {
         sub = "Plugged in";
@@ -880,7 +1270,7 @@ static void mc_draw_row(GContext *gctx, const Layer *cell, MenuIndex *idx, void 
   menu_cell_basic_draw(gctx, cell, label, sub, mc_icon(row, dark));
 }
 
-// Transient "…ing" overlay shown after a row is selected.
+// Transient "…ing" toast shown after a row is selected.
 static const char *mc_status(ControlsRow row) {
   switch (row) {
     case CTRL_ROW_WAKE:        return "Waking…";
@@ -889,28 +1279,59 @@ static const char *mc_status(ControlsRow row) {
     case CTRL_ROW_FRUNK:       return "Opening frunk…";
     case CTRL_ROW_TRUNK:       return "Opening trunk…";
     case CTRL_ROW_CHARGE_PORT: return "Charge port…";
-    case CTRL_ROW_CHARGE:      return "Charging…";   // dynamic; see mc_select
+    case CTRL_ROW_CHARGE:      return "Charging…";
     case CTRL_ROW_LIMIT_UP:    return "Limit +5%…";
     case CTRL_ROW_LIMIT_DOWN:  return "Limit -5%…";
     case CTRL_ROW_REFRESH:     return "Refreshing…";
+    case CTRL_ROW_SET_TEMP:    return "Temp…";
+    case CTRL_ROW_SENTRY:      return "Sentry…";
+    case CTRL_ROW_DEFROST:     return "Defrost…";
+    case CTRL_ROW_WINDOWS:     return "Windows…";
+    case CTRL_ROW_FLASH:       return "Flashing…";
+    case CTRL_ROW_HONK:        return "Honking…";
   }
   return "…";
 }
 
 static void mc_select(MenuLayer *ml, MenuIndex *idx, void *ctx) {
   ControlsRow rows[CONTROLS_MAX_ROWS];
-  int n = mc_rows(rows);
+  int n = mc_sec_rows(idx->section, rows);
   if (idx->row >= n) return;
   haptic_tap();
   ControlsRow row = rows[idx->row];
   VehicleState st = current_state();
-  // The charge row toggles Start/Stop based on the current charging state.
+
+  if (row == CTRL_ROW_SET_TEMP) {
+    push_temp_window();
+    return;
+  }
+  if (row == CTRL_ROW_FRUNK && cmd_requires_hold(CMD_FRUNK, s_safety_flags)) {
+    push_hold_window(CMD_FRUNK, "OPEN FRUNK", "No remote close", "Opening frunk…");
+    return;
+  }
   if (row == CTRL_ROW_CHARGE) {
     send_command((TeslaCommand)charge_toggle_cmd(&st), 0);
     show_toast(st.charging == CHARGE_CHARGING ? "Stopping…" : "Starting…", 0, false, true);
     return;
   }
-  // send_command attaches TEMP_DELTA only for temp rows; a 0 delta is ignored.
+  if (row == CTRL_ROW_SENTRY) {
+    bool turn_on = (st.extra_flags & EXTRA_SENTRY_ON) == 0;
+    send_command((TeslaCommand)sentry_toggle_cmd(&st), 0);
+    show_toast(turn_on ? "Sentry on…" : "Sentry off…", 0, false, true);
+    return;
+  }
+  if (row == CTRL_ROW_DEFROST) {
+    bool turn_on = (st.extra_flags & EXTRA_DEFROST_ON) == 0;
+    send_command((TeslaCommand)defrost_toggle_cmd(&st), 0);
+    show_toast(turn_on ? "Defrost on…" : "Defrost off…", 0, false, true);
+    return;
+  }
+  if (row == CTRL_ROW_WINDOWS) {
+    bool close = (st.extra_flags & EXTRA_WINDOW_OPEN) != 0;
+    send_command((TeslaCommand)windows_toggle_cmd(&st), 0);
+    show_toast(close ? "Closing windows…" : "Venting windows…", 0, false, true);
+    return;
+  }
   send_command((TeslaCommand)controls_row_cmd(row), controls_row_temp_delta(row));
   show_toast(mc_status(row), 0, false, true);
 }
@@ -920,6 +1341,7 @@ static void controls_window_load(Window *w) {
   GRect b = layer_get_bounds(root);
   s_controls_menu = menu_layer_create(b);
   menu_layer_set_callbacks(s_controls_menu, NULL, (MenuLayerCallbacks){
+    .get_num_sections = mc_num_sections,
     .get_num_rows = mc_num_rows,
     .get_header_height = mc_header_height,
     .draw_header = mc_draw_header,
@@ -1035,6 +1457,17 @@ static void inbox_received(DictionaryIterator *it, void *ctx) {
   if ((t = dict_find(it, KEY_CHARGE_LIMIT))) { s_charge_limit = t->value->int32; got_state = true; }
   if ((t = dict_find(it, KEY_CHARGE_TIME)))  { s_charge_eta = t->value->int32; got_state = true; }
   if ((t = dict_find(it, KEY_DIST_UNIT)))    { s_dist_km = t->value->int32 != 0; got_state = true; }
+  bool unit_changed = false;
+  if ((t = dict_find(it, KEY_TEMP_UNIT))) {
+    bool v = t->value->int32 != 0;
+    unit_changed = (v != s_use_f);
+    s_use_f = v;
+    got_state = true;
+  }
+  if ((t = dict_find(it, KEY_SAFETY_FLAGS))) { s_safety_flags = (uint8_t)t->value->int32; got_state = true; }
+  if ((t = dict_find(it, KEY_EXTRA_FLAGS)))  { s_extra_flags = (uint8_t)t->value->int32; got_state = true; }
+  if ((t = dict_find(it, KEY_CHARGE_KW)))    { s_charge_kw = t->value->int32; got_state = true; }
+  if ((t = dict_find(it, KEY_OUTSIDE_TEMP))) { s_outside_temp = t->value->int32; got_state = true; }
   if ((t = dict_find(it, KEY_SHOW_CLOCK))) {
     bool v = t->value->int32 != 0;
     if (v != s_show_clock) { s_show_clock = v; update_clock_subscription(); }
@@ -1045,6 +1478,18 @@ static void inbox_received(DictionaryIterator *it, void *ctx) {
     s_last_updated = time(NULL);
     save_state();                                     // cache for the next cold launch
     if (s_card_layer) layer_mark_dirty(s_card_layer);
+    if (s_temp_layer) {
+      if (unit_changed) {
+        // Never send a pending edit computed in the old temperature unit.
+        cancel_temp_timer();
+        s_stepper_dirty = false;
+      }
+      if (!s_stepper_dirty) {
+        s_stepper_temp = clamp_display_temp(
+          s_target_temp > 0 ? s_target_temp : (s_use_f ? 70 : 21), s_use_f);
+      }
+      layer_mark_dirty(s_temp_layer);
+    }
     update_action_bar_icons();                        // lock/climate glyph follows state
     if (s_controls_menu) menu_layer_reload_data(s_controls_menu);
     // Only dismiss an in-flight spinner; keep timed confirmations readable for
@@ -1207,7 +1652,7 @@ static void init(void) {
   app_message_register_inbox_dropped(inbox_dropped);
   app_message_register_outbox_failed(outbox_failed);
   app_message_register_outbox_sent(outbox_sent);
-  app_message_open(256, 128);
+  app_message_open(512, 128);
 
   // Track the phone link so the card can flag a lost connection and button
   // presses fail fast (see connection_handler / send_command).
@@ -1223,8 +1668,12 @@ static void init(void) {
 
 static void deinit(void) {
   cancel_toast_timers();
+  cancel_temp_timer();
+  cancel_hold_timer();
   tick_timer_service_unsubscribe();
   connection_service_unsubscribe();
+  if (s_hold_window) window_destroy(s_hold_window);
+  if (s_temp_window) window_destroy(s_temp_window);
   if (s_controls_window) window_destroy(s_controls_window);
   window_destroy(s_main_window);
   unload_icons();

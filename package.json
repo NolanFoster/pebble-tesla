@@ -46,7 +46,12 @@
       "CHARGE_LIMIT",
       "CHARGE_TIME",
       "DIST_UNIT",
-      "SHOW_CLOCK"
+      "SHOW_CLOCK",
+      "TEMP_UNIT",
+      "SAFETY_FLAGS",
+      "EXTRA_FLAGS",
+      "CHARGE_KW",
+      "OUTSIDE_TEMP"
     ],
     "resources": {
       "media": [

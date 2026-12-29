@@ -14,7 +14,12 @@ var CMD = {
   FRUNK: 7, TRUNK: 8, CHARGE_PORT: 9,
   WAKE: 10,
   CHARGE_START: 11, CHARGE_STOP: 12,
-  LIMIT_UP: 13, LIMIT_DOWN: 14
+  LIMIT_UP: 13, LIMIT_DOWN: 14,
+  SET_TEMP: 15,
+  SENTRY_ON: 16, SENTRY_OFF: 17,
+  DEFROST_ON: 18, DEFROST_OFF: 19,
+  VENT_WINDOWS: 20, CLOSE_WINDOWS: 21,
+  FLASH_LIGHTS: 22, HONK_HORN: 23
 };
 
 var API_BASE = 'https://api.tessie.com';
@@ -32,7 +37,15 @@ function getConfig() {
     useFahrenheit: localStorage.getItem('use_f') === '1',
     useKm: localStorage.getItem('use_km') === '1',
     showClock: localStorage.getItem('show_clock') !== '0', // default on (absent → shown)
-    lastTarget: parseInt(localStorage.getItem('last_target') || '21', 10), // °C
+    confirmFrunk: localStorage.getItem('confirm_frunk') !== '0', // default on (Model 3/Y can't close remotely)
+    confirmUnlock: localStorage.getItem('confirm_unlock') === '1', // default off
+    vehicles: (function () {
+      try {
+        var parsed = JSON.parse(localStorage.getItem('saved_vehicles') || '[]');
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (e) { return []; }
+    })(),
+    lastTarget: parseFloat(localStorage.getItem('last_target') || '21'), // °C (0.5° precision)
     lastLimit: parseInt(localStorage.getItem('last_limit') || '80', 10)    // charge %
   };
 }
@@ -156,6 +169,20 @@ function refreshVehicleData(awake) {
   });
 }
 
+// Extract rich vehicle flags bitmask (keep in sync with EXTRA_* in logic.h).
+function extractExtraFlags(s) {
+  var vehicle = (s && s.vehicle_state) || {};
+  var climate = (s && s.climate_state) || {};
+  var flags = 0;
+  if (vehicle.sentry_mode) flags |= (1 << 0);
+  if (climate.is_front_defroster_on) flags |= (1 << 1);
+  if (vehicle.df || vehicle.dr || vehicle.pf || vehicle.pr) flags |= (1 << 2);
+  if (vehicle.ft) flags |= (1 << 3);
+  if (vehicle.rt) flags |= (1 << 4);
+  if (vehicle.fd_window || vehicle.rd_window || vehicle.fp_window || vehicle.rp_window) flags |= (1 << 5);
+  return flags;
+}
+
 // Map a Tessie /state object onto the watch's message keys and send it.
 function pushState(s, awake) {
   var cfg = getConfig();
@@ -177,8 +204,10 @@ function pushState(s, awake) {
   var climateOn = !!climate.is_climate_on;
 
   var insideC = Math.round(climate.inside_temp != null ? climate.inside_temp : 0);
-  var targetC = Math.round(climate.driver_temp_setting != null
-    ? climate.driver_temp_setting : cfg.lastTarget);
+  // Preserve 0.5°C precision so e.g. 21.5°C round-trips cleanly back to 71°F.
+  var rawTarget = climate.driver_temp_setting != null
+    ? climate.driver_temp_setting : cfg.lastTarget;
+  var targetC = Math.round(rawTarget * 2) / 2;
 
   // remember target so +/- has a base even before next refresh
   localStorage.setItem('last_target', String(targetC));
@@ -192,8 +221,15 @@ function pushState(s, awake) {
   if (charging === 2 && charge.time_to_full_charge > 0) {
     chargeTime = Math.round(charge.time_to_full_charge * 60);
   }
+  var chargeKw = (charging === 2 && charge.charger_power > 0)
+    ? Math.round(charge.charger_power) : -1;
 
   function maybeF(c) { return cfg.useFahrenheit ? Math.round(c * 9 / 5 + 32) : c; }
+
+  var outsideTemp = (climate.outside_temp != null)
+    ? maybeF(Math.round(climate.outside_temp)) : -999;
+  var safetyFlags = (cfg.confirmFrunk ? 1 : 0) | (cfg.confirmUnlock ? 2 : 0);
+  var extraFlags = extractExtraFlags(s);
 
   var dict = {
     BATTERY:      battery,
@@ -209,7 +245,12 @@ function pushState(s, awake) {
     CHARGE_LIMIT: chargeLimit,
     CHARGE_TIME:  chargeTime,
     DIST_UNIT:    cfg.useKm ? 1 : 0,
-    SHOW_CLOCK:   cfg.showClock ? 1 : 0
+    SHOW_CLOCK:   cfg.showClock ? 1 : 0,
+    TEMP_UNIT:    cfg.useFahrenheit ? 1 : 0,
+    SAFETY_FLAGS: safetyFlags,
+    EXTRA_FLAGS:  extraFlags,
+    CHARGE_KW:    chargeKw,
+    OUTSIDE_TEMP: outsideTemp
   };
 
   // Only send the paint color when we can identify it, so the watch keeps its
@@ -280,6 +321,8 @@ function refreshAfterCommand(isSettled, readsLeft) {
 function isLocked(s)    { return !!(s.vehicle_state && s.vehicle_state.locked); }
 function isClimateOn(s) { return !!(s.climate_state && s.climate_state.is_climate_on); }
 function isCharging(s)  { return !!(s.charge_state && s.charge_state.charging_state === 'Charging'); }
+function isSentryOn(s)  { return !!(s.vehicle_state && s.vehicle_state.sentry_mode); }
+function isDefrostOn(s) { return !!(s.climate_state && s.climate_state.is_front_defroster_on); }
 
 // ---- Command dispatch ----
 // Tesla commands only succeed when the car is awake. Check status; if it isn't
@@ -337,6 +380,31 @@ function setTemperature(deltaC) {
   });
 }
 
+function setExactTemperature(displayTemp) {
+  var cfg = getConfig();
+  var targetC = cfg.useFahrenheit
+    ? Math.round(((displayTemp - 32) * 5 / 9) * 2) / 2
+    : displayTemp;
+  targetC = Math.max(15, Math.min(28, targetC));
+  var shown = cfg.useFahrenheit
+    ? Math.max(59, Math.min(82, Math.round(displayTemp)))
+    : targetC;
+  localStorage.setItem('last_target', String(targetC));
+  ensureAwake(function () {
+    tessie('POST', '/command/set_temperatures?temperature=' + targetC, function (err, data) {
+      if (err) { sendError(err); return; }
+      if (data && data.result === false) { sendError('Command rejected'); return; }
+      sendToWatch({ STATUS: 'Set ' + shown + (cfg.useFahrenheit ? '°F' : '°C') });
+      setTimeout(function () {
+        refreshAfterCommand(function (s) {
+          return s.climate_state &&
+            Math.abs(s.climate_state.driver_temp_setting - targetC) < 0.25;
+        }, REFRESH_MAX_READS);
+      }, REFRESH_FIRST_MS);
+    });
+  });
+}
+
 // Charge limit is nudged in 5% steps and clamped to [50,100] (Tesla's daily
 // range). The current limit is tracked in localStorage (refreshed from each
 // /state read) so +/- has a base before the next refresh, mirroring setTemperature.
@@ -371,23 +439,32 @@ function wakeVehicle() {
   }, 95000);
 }
 
-function handleCommand(code) {
+function handleCommand(code, arg) {
   switch (code) {
-    case CMD.REFRESH:     refreshState(); break;
-    case CMD.WAKE:        wakeVehicle(); break;
-    case CMD.LOCK:        doCommand('/command/lock', 'Locked', isLocked); break;
-    case CMD.UNLOCK:      doCommand('/command/unlock', 'Unlocked', function (s) { return !isLocked(s); }); break;
-    case CMD.CLIMATE_ON:  doCommand('/command/start_climate', 'Climate on', isClimateOn); break;
-    case CMD.CLIMATE_OFF: doCommand('/command/stop_climate', 'Climate off', function (s) { return !isClimateOn(s); }); break;
-    case CMD.FRUNK:       doCommand('/command/activate_front_trunk', 'Frunk'); break;
-    case CMD.TRUNK:       doCommand('/command/activate_rear_trunk', 'Trunk'); break;
-    case CMD.CHARGE_PORT: doCommand('/command/open_charge_port', 'Charge port'); break;
-    case CMD.CHARGE_START: doCommand('/command/start_charging', 'Charging', isCharging); break;
-    case CMD.CHARGE_STOP:  doCommand('/command/stop_charging', 'Charge stopped', function (s) { return !isCharging(s); }); break;
-    case CMD.LIMIT_UP:    setChargeLimit(+5); break;
-    case CMD.LIMIT_DOWN:  setChargeLimit(-5); break;
-    case CMD.TEMP_UP:     setTemperature(+1); break;
-    case CMD.TEMP_DOWN:   setTemperature(-1); break;
+    case CMD.REFRESH:       refreshState(); break;
+    case CMD.WAKE:          wakeVehicle(); break;
+    case CMD.LOCK:          doCommand('/command/lock', 'Locked', isLocked); break;
+    case CMD.UNLOCK:        doCommand('/command/unlock', 'Unlocked', function (s) { return !isLocked(s); }); break;
+    case CMD.CLIMATE_ON:    doCommand('/command/start_climate', 'Climate on', isClimateOn); break;
+    case CMD.CLIMATE_OFF:   doCommand('/command/stop_climate', 'Climate off', function (s) { return !isClimateOn(s); }); break;
+    case CMD.FRUNK:         doCommand('/command/activate_front_trunk', 'Frunk'); break;
+    case CMD.TRUNK:         doCommand('/command/activate_rear_trunk', 'Trunk'); break;
+    case CMD.CHARGE_PORT:   doCommand('/command/open_charge_port', 'Charge port'); break;
+    case CMD.CHARGE_START:  doCommand('/command/start_charging', 'Charging', isCharging); break;
+    case CMD.CHARGE_STOP:   doCommand('/command/stop_charging', 'Charge stopped', function (s) { return !isCharging(s); }); break;
+    case CMD.LIMIT_UP:      setChargeLimit(+5); break;
+    case CMD.LIMIT_DOWN:    setChargeLimit(-5); break;
+    case CMD.TEMP_UP:       setTemperature(+1); break;
+    case CMD.TEMP_DOWN:     setTemperature(-1); break;
+    case CMD.SET_TEMP:      setExactTemperature(arg != null ? arg : getConfig().lastTarget); break;
+    case CMD.SENTRY_ON:     doCommand('/command/enable_sentry', 'Sentry on', isSentryOn); break;
+    case CMD.SENTRY_OFF:    doCommand('/command/disable_sentry', 'Sentry off', function (s) { return !isSentryOn(s); }); break;
+    case CMD.DEFROST_ON:    doCommand('/command/start_max_defrost', 'Defrost on', isDefrostOn); break;
+    case CMD.DEFROST_OFF:   doCommand('/command/stop_max_defrost', 'Defrost off', function (s) { return !isDefrostOn(s); }); break;
+    case CMD.VENT_WINDOWS:  doCommand('/command/vent_windows', 'Windows vented'); break;
+    case CMD.CLOSE_WINDOWS: doCommand('/command/close_windows', 'Windows closed'); break;
+    case CMD.FLASH_LIGHTS:  doCommand('/command/flash', 'Lights flashed'); break;
+    case CMD.HONK_HORN:     doCommand('/command/honk', 'Honked'); break;
     default: sendError('Unknown cmd ' + code);
   }
 }
@@ -400,7 +477,7 @@ Pebble.addEventListener('ready', function () {
 
 Pebble.addEventListener('appmessage', function (e) {
   var p = e.payload;
-  if (p.CMD != null) handleCommand(p.CMD);
+  if (p.CMD != null) handleCommand(p.CMD, p.TEMP_DELTA);
 });
 
 // ---- Configuration page ----
@@ -421,6 +498,11 @@ Pebble.addEventListener('webviewclosed', function (e) {
   localStorage.setItem('use_f', cfg.useFahrenheit ? '1' : '0');
   localStorage.setItem('use_km', cfg.useKm ? '1' : '0');
   localStorage.setItem('show_clock', cfg.showClock ? '1' : '0');
+  localStorage.setItem('confirm_frunk', cfg.confirmFrunk === false ? '0' : '1');
+  localStorage.setItem('confirm_unlock', cfg.confirmUnlock ? '1' : '0');
+  if (Array.isArray(cfg.vehicles)) {
+    localStorage.setItem('saved_vehicles', JSON.stringify(cfg.vehicles));
+  }
   refreshState();
 });
 
@@ -435,45 +517,122 @@ function escapeHtml(str) {
 
 // Inline config page (data URI keeps everything self-contained, no hosting needed).
 function buildConfigHtml(cfg) {
+  var vehiclesJson = JSON.stringify(cfg.vehicles || []).replace(/</g, '\\u003c');
+  var hasToken = cfg.token ? 'true' : 'false';
+  var confirmFrunk = cfg.confirmFrunk !== false;
+  var confirmUnlock = !!cfg.confirmUnlock;
   return '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">' +
     '<style>' +
     'body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:#0a0a0a;color:#f5f5f5}' +
-    '.wrap{max-width:480px;margin:0 auto;padding:28px 22px}' +
+    '.wrap{max-width:480px;margin:0 auto;padding:24px 20px 36px}' +
     'h1{font-size:22px;font-weight:800;letter-spacing:-.02em;margin:0 0 4px}' +
-    '.sub{color:#888;font-size:13px;margin:0 0 26px}' +
-    'label{display:block;font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:#9a9a9a;margin:18px 0 7px}' +
-    'input[type=text],input[type=password]{width:100%;box-sizing:border-box;padding:13px 14px;border-radius:12px;border:1px solid #2a2a2a;background:#161616;color:#fff;font-size:16px}' +
+    '.sub{color:#888;font-size:13px;margin:0 0 20px}' +
+    'label{display:block;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:#9a9a9a;margin:18px 0 7px}' +
+    'input[type=text],input[type=password]{width:100%;box-sizing:border-box;padding:12px 13px;border-radius:11px;border:1px solid #2a2a2a;background:#161616;color:#fff;font-size:15px}' +
     'input:focus{outline:none;border-color:#e31937}' +
-    '.row{display:flex;align-items:center;gap:10px;margin-top:18px}' +
-    '.row input{width:22px;height:22px;accent-color:#e31937}' +
+    '.btns{display:flex;gap:8px;margin-top:10px}' +
+    '.btn2{flex:1;padding:10px 12px;border-radius:10px;border:1px solid #303440;background:#181a22;color:#fff;font-size:13px;font-weight:700;cursor:pointer}' +
+    '.btn2.primary{background:#e31937;border-color:#e31937}' +
+    '.status{font-size:12px;margin-top:8px;min-height:16px;color:#38d97c}' +
+    '.status.err{color:#ff5c72}' +
+    '.cars{display:flex;flex-direction:column;gap:7px;margin-top:8px}' +
+    '.car{padding:10px 12px;border-radius:10px;background:#15171e;border:1px solid #2a2f3d;display:flex;justify-content:space-between;align-items:center;cursor:pointer}' +
+    '.car.sel{border-color:#e31937;background:rgba(227,25,55,.12)}' +
+    '.car-name{font-weight:700;font-size:14px}' +
+    '.car-meta{font-size:11px;color:#8e95a6;font-family:ui-monospace,monospace;margin-top:2px}' +
+    '.car-chk{color:#e31937;font-weight:900;font-size:15px}' +
+    '.row{display:flex;align-items:center;gap:10px;margin-top:13px;font-size:14px}' +
+    '.row input{width:20px;height:20px;accent-color:#e31937}' +
     '.note{font-size:12px;color:#6f6f6f;margin-top:6px;line-height:1.45}' +
     'a{color:#e31937;text-decoration:none}' +
-    'button{margin-top:30px;width:100%;padding:15px;border:none;border-radius:14px;background:#e31937;color:#fff;font-size:16px;font-weight:700;letter-spacing:.01em}' +
-    'button:active{background:#b3122c}' +
+    '.save{margin-top:26px;width:100%;padding:14px;border:none;border-radius:13px;background:#e31937;color:#fff;font-size:16px;font-weight:700;letter-spacing:.01em;cursor:pointer}' +
+    '.save:active{background:#b3122c}' +
     '</style></head><body><div class="wrap">' +
     '<h1>Tesla Control</h1>' +
     '<p class="sub">Connect via your Tessie account</p>' +
     '<label>Tessie API Token</label>' +
     '<input id="token" type="password" placeholder="' + (cfg.token ? '•••••• (saved)' : 'paste token') + '">' +
+    '<div class="btns">' +
+    '<button type="button" class="btn2 primary" id="btnFetch" onclick="fetchVehicles()">Fetch Vehicles</button>' +
+    '<button type="button" class="btn2" id="btnTest" onclick="testConn()">Test Connection</button>' +
+    '</div>' +
+    '<div id="status" class="status"></div>' +
     '<p class="note">Get yours at <a href="https://dash.tessie.com/settings/api">dash.tessie.com/settings/api</a></p>' +
-    '<label>Vehicle VIN</label>' +
-    '<input id="vin" type="text" value="' + escapeHtml(cfg.vin) + '" placeholder="5YJ3...">' +
+    '<label>Active Vehicle</label>' +
+    '<div id="cars" class="cars"></div>' +
+    '<input id="vin" type="text" style="margin-top:8px" value="' + escapeHtml(cfg.vin) + '" placeholder="5YJ3... (auto-filled above)">' +
+    '<label>Units &amp; Display</label>' +
     '<div class="row"><input id="usef" type="checkbox" ' + (cfg.useFahrenheit ? 'checked' : '') + '><span>Show temperatures in °F</span></div>' +
     '<div class="row"><input id="usekm" type="checkbox" ' + (cfg.useKm ? 'checked' : '') + '><span>Show distance in km</span></div>' +
     '<div class="row"><input id="showclock" type="checkbox" ' + (cfg.showClock ? 'checked' : '') + '><span>Show clock on screen</span></div>' +
-    '<button onclick="save()">Save</button>' +
+    '<label>Safety Guards</label>' +
+    '<div class="row"><input id="confirmfrunk" type="checkbox" ' + (confirmFrunk ? 'checked' : '') + '><span>Hold-to-confirm Frunk</span></div>' +
+    '<div class="row"><input id="confirmunlock" type="checkbox" ' + (confirmUnlock ? 'checked' : '') + '><span>Hold-to-confirm Unlock</span></div>' +
+    '<button type="button" class="save" onclick="save()">Save</button>' +
     '</div><script>' +
+    'var SAVED_VEHICLES=' + vehiclesJson + ';' +
+    'var HAS_SAVED_TOKEN=' + hasToken + ';' +
+    'function setStatus(msg,err){var el=document.getElementById("status");el.textContent=msg;el.className="status"+(err?" err":"");}' +
+    'function getToken(){var v=document.getElementById("token").value.trim();return (v&&v.indexOf("•")===-1)?v:"";}' +
+    'function renderCars(){' +
+    'var wrap=document.getElementById("cars");while(wrap.firstChild)wrap.removeChild(wrap.firstChild);' +
+    'var cur=(document.getElementById("vin").value||"").trim().toUpperCase();' +
+    'SAVED_VEHICLES.forEach(function(c){' +
+    'var row=document.createElement("div");row.className="car"+(c.vin===cur?" sel":"");' +
+    'var left=document.createElement("div");' +
+    'var nm=document.createElement("div");nm.className="car-name";nm.textContent=c.name||"Tesla";' +
+    'var meta=document.createElement("div");meta.className="car-meta";' +
+    'var vshort=c.vin.length>8?c.vin.slice(0,4)+"…"+c.vin.slice(-4):c.vin;' +
+    'meta.textContent=vshort+(c.state?" · "+c.state:"");' +
+    'left.appendChild(nm);left.appendChild(meta);' +
+    'var chk=document.createElement("div");chk.className="car-chk";chk.textContent=c.vin===cur?"✓":"";' +
+    'row.appendChild(left);row.appendChild(chk);' +
+    'row.onclick=function(){document.getElementById("vin").value=c.vin;renderCars();};' +
+    'wrap.appendChild(row);' +
+    '});}' +
+    'function fetchVehicles(){' +
+    'var tok=getToken();' +
+    'if(!tok){setStatus(HAS_SAVED_TOKEN?"Paste token above to refresh vehicle list":"Enter your Tessie token first",true);return;}' +
+    'setStatus("Fetching vehicles…",false);' +
+    'var xhr=new XMLHttpRequest();xhr.open("GET","https://api.tessie.com/vehicles",true);' +
+    'xhr.setRequestHeader("Authorization","Bearer "+tok);xhr.timeout=15000;' +
+    'xhr.onload=function(){' +
+    'if(xhr.status===401){setStatus("✗ Invalid token (401)",true);return;}' +
+    'if(xhr.status<200||xhr.status>=300){setStatus("✗ HTTP "+xhr.status,true);return;}' +
+    'try{var data=JSON.parse(xhr.responseText);var list=data.results||data||[];' +
+    'SAVED_VEHICLES=list.map(function(v){return {vin:(v.vin||"").toUpperCase(),name:(v.display_name||(v.last_state&&v.last_state.display_name)||"Tesla"),state:(v.last_state&&v.last_state.state)||""};}).filter(function(v){return v.vin;});' +
+    'if(SAVED_VEHICLES.length&&!document.getElementById("vin").value.trim()){document.getElementById("vin").value=SAVED_VEHICLES[0].vin;}' +
+    'renderCars();setStatus("✓ Found "+SAVED_VEHICLES.length+" vehicle"+(SAVED_VEHICLES.length===1?"":"s"),false);' +
+    '}catch(e){setStatus("✗ Invalid response",true);}};' +
+    'xhr.onerror=function(){setStatus("✗ Network error",true);};' +
+    'xhr.ontimeout=function(){setStatus("✗ Request timed out",true);};' +
+    'xhr.send();}' +
+    'function testConn(){' +
+    'var tok=getToken();var vin=(document.getElementById("vin").value||"").trim().toUpperCase();' +
+    'if(!tok){setStatus(HAS_SAVED_TOKEN?"Paste token above to run connection test":"Enter your Tessie token first",true);return;}' +
+    'if(!vin){setStatus("Enter or pick a vehicle VIN first",true);return;}' +
+    'setStatus("Testing "+vin.slice(-4)+"…",false);' +
+    'var xhr=new XMLHttpRequest();xhr.open("GET","https://api.tessie.com/"+encodeURIComponent(vin)+"/status",true);' +
+    'xhr.setRequestHeader("Authorization","Bearer "+tok);xhr.timeout=15000;' +
+    'xhr.onload=function(){' +
+    'if(xhr.status===401){setStatus("✗ Invalid token (401)",true);return;}' +
+    'if(xhr.status<200||xhr.status>=300){setStatus("✗ HTTP "+xhr.status,true);return;}' +
+    'try{var st=JSON.parse(xhr.responseText);setStatus("✓ Connected · "+(st.status||"ok"),false);}catch(e){setStatus("✓ Connected",false);}};' +
+    'xhr.onerror=function(){setStatus("✗ Network error",true);};' +
+    'xhr.ontimeout=function(){setStatus("✗ Timed out",true);};' +
+    'xhr.send();}' +
+    'document.getElementById("vin").addEventListener("input",renderCars);' +
+    'renderCars();' +
     'function save(){' +
-    'var t=document.getElementById("token").value;' +
+    'var t=getToken();' +
     'var v=document.getElementById("vin").value;' +
     'var f=document.getElementById("usef").checked;' +
     'var k=document.getElementById("usekm").checked;' +
     'var c=document.getElementById("showclock").checked;' +
-    'var out={vin:v,useFahrenheit:f,useKm:k,showClock:c};' +
-    'if(t&&t.indexOf("•")===-1){out.token=t;}' + // only overwrite token if user typed a new one
-    // Honor return_to when the platform supplies it (the emulator passes a
-    // localhost capture URL); fall back to the pebblejs://close scheme that the
-    // real phone app intercepts.
+    'var cf=document.getElementById("confirmfrunk").checked;' +
+    'var cu=document.getElementById("confirmunlock").checked;' +
+    'var out={vin:v,useFahrenheit:f,useKm:k,showClock:c,confirmFrunk:cf,confirmUnlock:cu,vehicles:SAVED_VEHICLES};' +
+    'if(t){out.token=t;}' +
     'var rt=(location.href.match(/[?&]return_to=([^&#]*)/)||[])[1];' +
     'var base=rt?decodeURIComponent(rt):"pebblejs://close#";' +
     'location.href=base+encodeURIComponent(JSON.stringify(out));' +
@@ -491,12 +650,14 @@ if (typeof module !== 'undefined' && module.exports) {
     refreshState: refreshState,
     doCommand: doCommand,
     setTemperature: setTemperature,
+    setExactTemperature: setExactTemperature,
     setChargeLimit: setChargeLimit,
     handleCommand: handleCommand,
     ensureAwake: ensureAwake,
     awakeCode: awakeCode,
     chargeCode: chargeCode,
     paintCode: paintCode,
+    extractExtraFlags: extractExtraFlags,
     buildConfigHtml: buildConfigHtml,
     buildGlanceSubtitle: buildGlanceSubtitle,
     updateGlance: updateGlance
