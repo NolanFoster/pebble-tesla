@@ -743,6 +743,76 @@ void test_button_slot_safety_guard(void) {
   TEST_ASSERT_EQUAL_STRING("CLOSE WINDOWS",   button_action_hold_title(BTN_WINDOWS, &s));
 }
 
+void test_fmt_glance_subtitle(void) {
+  char buf[128];
+  VehicleState s = base();
+
+  // Unknown battery -> empty string (don't show bogus glance before first sync)
+  s.battery = -1;
+  fmt_glance_subtitle(&s, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("", buf);
+
+  // Typical state in miles
+  s = base();
+  s.battery = 84;
+  s.range = 240;
+  s.dist_km = false;
+  s.locked = true;
+  s.climate_on = false;
+  s.charging = CHARGE_DISCONNECTED;
+  s.extra_flags = 0;
+  fmt_glance_subtitle(&s, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("84% · 240 mi · Locked", buf);
+
+  // km + charging with kW + climate on
+  s.dist_km = true;
+  s.range = 386;
+  s.charging = CHARGE_CHARGING;
+  s.charge_kw = 11;
+  s.climate_on = true;
+  fmt_glance_subtitle(&s, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("84% · 386 km · Charging 11kW · Locked · Climate on", buf);
+
+  // Charging without kW + unlocked
+  s.charge_kw = -1;
+  s.locked = false;
+  s.climate_on = false;
+  fmt_glance_subtitle(&s, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("84% · 386 km · Charging · Unlocked", buf);
+
+  // Charge complete + defrost overrides climate on
+  s.charging = CHARGE_COMPLETE;
+  s.locked = true;
+  s.climate_on = true;
+  s.extra_flags = EXTRA_DEFROST_ON;
+  fmt_glance_subtitle(&s, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("84% · 386 km · Charged · Locked · Defrost", buf);
+
+  // Open alerts priority: door > frunk > trunk > window
+  s.charging = CHARGE_DISCONNECTED;
+  s.climate_on = false;
+  s.extra_flags = EXTRA_DOOR_OPEN | EXTRA_FRUNK_OPEN;
+  fmt_glance_subtitle(&s, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("84% · 386 km · Door open · Locked", buf);
+
+  s.extra_flags = EXTRA_FRUNK_OPEN;
+  fmt_glance_subtitle(&s, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("84% · 386 km · Frunk open · Locked", buf);
+
+  s.extra_flags = EXTRA_TRUNK_OPEN;
+  fmt_glance_subtitle(&s, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("84% · 386 km · Trunk open · Locked", buf);
+
+  s.extra_flags = EXTRA_WINDOW_OPEN;
+  fmt_glance_subtitle(&s, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL_STRING("84% · 386 km · Window open · Locked", buf);
+
+  // Small buffer safety
+  char tiny[12];
+  fmt_glance_subtitle(&s, tiny, sizeof(tiny));
+  TEST_ASSERT_EQUAL_CHAR('\0', tiny[sizeof(tiny) - 1]);
+}
+
 void test_small_buffer_is_null_terminated(void) {
   char buf[8];
   VehicleState s = base();
@@ -785,6 +855,7 @@ int main(void) {
   RUN_TEST(test_hit_test_temp_and_tile_formatters);
   RUN_TEST(test_button_action_helpers);
   RUN_TEST(test_button_slot_safety_guard);
+  RUN_TEST(test_fmt_glance_subtitle);
   RUN_TEST(test_small_buffer_is_null_terminated);
   return UNITY_END();
 }

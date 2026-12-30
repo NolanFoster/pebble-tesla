@@ -1886,6 +1886,36 @@ static void touch_handler(const TouchEvent *event, void *context) {
 }
 #endif
 
+#if PBL_API_EXISTS(app_glance_reload)
+static void glance_reload_cb(AppGlanceReloadSession *session, size_t limit, void *ctx) {
+  if (limit < 1) return;
+  const char *subtitle = (const char *)ctx;
+  if (!subtitle || !subtitle[0]) return;
+  AppGlanceSlice slice = {
+    .layout = {
+      .icon = APP_GLANCE_SLICE_DEFAULT_ICON,
+      .subtitle_template_string = subtitle,
+    },
+    .expiration_time = APP_GLANCE_SLICE_NO_EXPIRATION,
+  };
+  AppGlanceResult res = app_glance_add_slice(session, slice);
+  if (res != APP_GLANCE_RESULT_SUCCESS) {
+    APP_LOG(APP_LOG_LEVEL_ERROR, "app_glance_add_slice() failed: %d", (int)res);
+  }
+}
+
+static void update_app_glance(void) {
+  VehicleState st = current_state();
+  char buf[96];
+  fmt_glance_subtitle(&st, buf, sizeof(buf));
+  if (buf[0]) {
+    app_glance_reload(glance_reload_cb, buf);
+  }
+}
+#else
+static void update_app_glance(void) {}
+#endif
+
 static void inbox_received(DictionaryIterator *it, void *ctx) {
   Tuple *t;
   bool got_state = false;
@@ -1964,6 +1994,7 @@ static void inbox_received(DictionaryIterator *it, void *ctx) {
   if (got_state) {
     s_last_updated = time(NULL);
     save_state();                                     // cache for the next cold launch
+    update_app_glance();                              // keep launcher glance in sync
     if (s_card_layer) layer_mark_dirty(s_card_layer);
     if (s_temp_layer) {
       if (unit_changed) {
@@ -2149,6 +2180,7 @@ static void main_window_load(Window *w) {
 }
 
 static void main_window_unload(Window *w) {
+  update_app_glance();
 #if PBL_API_EXISTS(touch_service_subscribe)
   if (s_touch_subscribed) {
     touch_service_unsubscribe();
