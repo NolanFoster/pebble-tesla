@@ -1049,9 +1049,9 @@ describe('Asleep network-error recovery', function () {
     expect(then).toHaveBeenCalledWith(false);
   });
 
-  test('doCommand wakes and retries when stale /status said awake but command dropped while asleep', function () {
+  test('doCommand wakes and retries idempotent LOCK when stale /status said awake but command dropped while asleep', function () {
     var m = load(CONFIGURED);
-    m.handleCommand(m.CMD.FRUNK); // even non-idempotent is safe once verified asleep
+    m.handleCommand(m.CMD.LOCK);
     ackStatus('awake');
     global.XMLHttpRequest.last().fail(); // dropped because car fell asleep
 
@@ -1064,18 +1064,28 @@ describe('Asleep network-error recovery', function () {
     wake.respond(200, { result: true });
 
     var retryCmd = global.XMLHttpRequest.last();
-    expect(retryCmd.url).toContain('/command/activate_front_trunk');
+    expect(retryCmd.url).toContain('/command/lock');
     retryCmd.respond(200, { result: true });
     expect(global.Pebble.sendAppMessage).toHaveBeenCalledWith(
-      { STATUS: 'Frunk' }, expect.any(Function), expect.any(Function));
+      { STATUS: 'Locked' }, expect.any(Function), expect.any(Function));
   });
 
-  test('doCommand does NOT double-fire non-idempotent FRUNK when car is confirmed awake', function () {
+  test('doCommand does NOT double-fire non-idempotent TRUNK/FRUNK after dropped response even if waiting_for_sleep', function () {
     var m = load(CONFIGURED);
+    m.handleCommand(m.CMD.TRUNK);
+    ackStatus('awake');
+    global.XMLHttpRequest.last().fail();
+    var trunkCalls = global.XMLHttpRequest.instances.filter(function (x) {
+      return x.url.indexOf('/command/activate_rear_trunk') !== -1;
+    });
+    expect(trunkCalls.length).toBe(1);
+    expect(global.Pebble.sendAppMessage).toHaveBeenCalledWith(
+      { ERROR: 'Network error' }, expect.any(Function), expect.any(Function));
+
+    global.Pebble.sendAppMessage.mockClear();
     m.handleCommand(m.CMD.FRUNK);
     ackStatus('awake');
     global.XMLHttpRequest.last().fail();
-    global.XMLHttpRequest.last().respond(200, { status: 'awake' });
     var frunkCalls = global.XMLHttpRequest.instances.filter(function (x) {
       return x.url.indexOf('/command/activate_front_trunk') !== -1;
     });

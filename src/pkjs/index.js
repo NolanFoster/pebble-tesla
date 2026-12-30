@@ -439,11 +439,11 @@ function postCommandWithWakeRetry(path, isIdempotent, onSuccess) {
   ensureAwake(function (didWake) {
     tessie('POST', path, function (err, data) {
       if (!err) { onSuccess(data); return; }
-      if (isTransientError(err) && !didWake) {
+      if (isTransientError(err) && !didWake && isIdempotent) {
         tessie('GET', '/status', function (serr, st) {
           if (serr || !st) { sendError(err); return; }
           if (st.status !== 'awake') {
-            // Confirmed asleep/transitioning — safe to wake and retry once.
+            // Confirmed asleep/transitioning — safe to wake and retry an idempotent command.
             sendToWatch({ STATUS: 'Waking…' });
             wakeWithRetry(function () {
               tessie('POST', path, function (rerr, rdata) {
@@ -451,15 +451,11 @@ function postCommandWithWakeRetry(path, isIdempotent, onSuccess) {
                 onSuccess(rdata);
               });
             }, sendError, 1);
-          } else if (isIdempotent) {
+          } else {
             tessie('POST', path, function (rerr, rdata) {
               if (rerr) { sendError(rerr); return; }
               onSuccess(rdata);
             });
-          } else {
-            // Avoid double-firing non-idempotent commands (e.g. Frunk/Trunk)
-            // when the car was already awake and the request may have landed.
-            sendError(err);
           }
         });
         return;
