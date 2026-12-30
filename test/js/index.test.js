@@ -33,7 +33,8 @@ describe('getConfig', function () {
     var m = load({});
     expect(m.getConfig()).toEqual({
       token: '', vin: '', useFahrenheit: false, useKm: false, showClock: true,
-      confirmFrunk: true, confirmUnlock: false, quickAction: 0,
+      confirmFrunk: true, confirmUnlock: false,
+      confirmTopBtn: false, confirmBotBtn: false, quickAction: 0,
       topBtn: 0, botBtn: 1, vehicles: [],
       lastTarget: 21, lastLimit: 80
     });
@@ -950,6 +951,49 @@ describe('Phase 3: voice commands, quick launch, and rich glance', function () {
     expect(m.parseBtnSetting(-5, 1)).toBe(0);
     expect(m.parseBtnSetting('', 1)).toBe(1);
     expect(m.parseBtnSetting(null, 1)).toBe(1);
+  });
+
+  test('side-button safety guards persist, encode bits 4/8 in SAFETY_FLAGS, and render checkboxes', function () {
+    var m = load(Object.assign({
+      confirm_frunk: '1', confirm_unlock: '1',
+      confirm_top_btn: '1', confirm_bot_btn: '0'
+    }, CONFIGURED));
+    expect(m.getConfig().confirmTopBtn).toBe(true);
+    expect(m.getConfig().confirmBotBtn).toBe(false);
+
+    var html = m.buildConfigHtml(m.getConfig());
+    expect(html).toMatch(/id="confirmtopbtn"[^>]*checked/);
+    expect(html).not.toMatch(/id="confirmbotbtn"[^>]*checked/);
+    expect(html).toContain('Hold-to-confirm Top Button');
+    expect(html).toContain('Hold-to-confirm Bottom Button');
+
+    m.refreshState();
+    ackStatus('awake');
+    global.XMLHttpRequest.last().respond(200, {
+      state: 'online',
+      charge_state: { battery_level: 80, battery_range: 240 },
+      climate_state: { inside_temp: 20, driver_temp_setting: 21 },
+      vehicle_state: { locked: true }
+    });
+    expect(global.Pebble.sendAppMessage.mock.calls[0][0].SAFETY_FLAGS).toBe(1 | 2 | 4);
+
+    // webviewclosed toggles bot on and top off, frunk off, unlock off -> bit 8 only
+    global.Pebble.emit('webviewclosed', {
+      response: encodeURIComponent(JSON.stringify({
+        confirmFrunk: false, confirmUnlock: false,
+        confirmTopBtn: false, confirmBotBtn: true
+      }))
+    });
+    expect(global.localStorage.getItem('confirm_top_btn')).toBe('0');
+    expect(global.localStorage.getItem('confirm_bot_btn')).toBe('1');
+    ackStatus('awake');
+    global.XMLHttpRequest.last().respond(200, {
+      state: 'online',
+      charge_state: { battery_level: 80, battery_range: 240 },
+      climate_state: { inside_temp: 20, driver_temp_setting: 21 },
+      vehicle_state: { locked: true }
+    });
+    expect(global.Pebble.sendAppMessage.mock.calls[1][0].SAFETY_FLAGS).toBe(8);
   });
 });
 
