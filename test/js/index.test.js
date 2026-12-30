@@ -33,7 +33,8 @@ describe('getConfig', function () {
     var m = load({});
     expect(m.getConfig()).toEqual({
       token: '', vin: '', useFahrenheit: false, useKm: false, showClock: true,
-      confirmFrunk: true, confirmUnlock: false, quickAction: 0,
+      confirmFrunk: true, confirmUnlock: false,
+      confirmTopBtn: true, confirmBotBtn: true, quickAction: 0,
       topBtn: 0, botBtn: 1, vehicles: [],
       lastTarget: 21, lastLimit: 80
     });
@@ -240,7 +241,7 @@ describe('refreshState', function () {
       BATTERY: 84, RANGE: 240, LOCKED: 1, CLIMATE_ON: 1,
       INSIDE_TEMP: 21, TARGET_TEMP: 22, ONLINE: 1, AWAKE: 1, NAME: 'Bumblebee',
       CHARGING: -1, CHARGE_LIMIT: -1, CHARGE_TIME: -1, DIST_UNIT: 0, SHOW_CLOCK: 1,
-      TEMP_UNIT: 0, SAFETY_FLAGS: 1, EXTRA_FLAGS: 0, CHARGE_KW: -1, OUTSIDE_TEMP: -999,
+      TEMP_UNIT: 0, SAFETY_FLAGS: 13, EXTRA_FLAGS: 0, CHARGE_KW: -1, OUTSIDE_TEMP: -999,
       QUICK_ACTION: 0, TOP_BTN: 0, BOT_BTN: 1
     }, expect.any(Function), expect.any(Function));
     expect(global.localStorage.getItem('last_target')).toBe('22'); // stored in °C
@@ -786,7 +787,7 @@ describe('setExactTemperature and Phase 2 commands', function () {
     });
     var dict = global.Pebble.sendAppMessage.mock.calls[0][0];
     expect(dict.TEMP_UNIT).toBe(1);
-    expect(dict.SAFETY_FLAGS).toBe(3);
+    expect(dict.SAFETY_FLAGS).toBe(15);
     expect(dict.EXTRA_FLAGS).toBe(1 | 2 | 32);
     expect(dict.CHARGE_KW).toBe(7);
     expect(dict.OUTSIDE_TEMP).toBe(64);
@@ -950,6 +951,53 @@ describe('Phase 3: voice commands, quick launch, and rich glance', function () {
     expect(m.parseBtnSetting(-5, 1)).toBe(0);
     expect(m.parseBtnSetting('', 1)).toBe(1);
     expect(m.parseBtnSetting(null, 1)).toBe(1);
+  });
+
+  test('side-button safety guards persist, encode bits 4/8 in SAFETY_FLAGS, and render checkboxes', function () {
+    var m = load(Object.assign({
+      confirm_frunk: '1', confirm_unlock: '1',
+      confirm_top_btn: '1', confirm_bot_btn: '0'
+    }, CONFIGURED));
+    expect(m.getConfig().confirmTopBtn).toBe(true);
+    expect(m.getConfig().confirmBotBtn).toBe(false);
+
+    var html = m.buildConfigHtml(m.getConfig());
+    expect(html).toMatch(/id="confirmtopbtn"[^>]*checked/);
+    expect(html).not.toMatch(/id="confirmbotbtn"[^>]*checked/);
+    expect(html).toContain('Hold-to-confirm Top Button');
+    expect(html).toContain('Hold-to-confirm Bottom Button');
+
+    var defaultHtml = m.buildConfigHtml({});
+    expect(defaultHtml).toMatch(/id="confirmtopbtn"[^>]*checked/);
+    expect(defaultHtml).toMatch(/id="confirmbotbtn"[^>]*checked/);
+
+    m.refreshState();
+    ackStatus('awake');
+    global.XMLHttpRequest.last().respond(200, {
+      state: 'online',
+      charge_state: { battery_level: 80, battery_range: 240 },
+      climate_state: { inside_temp: 20, driver_temp_setting: 21 },
+      vehicle_state: { locked: true }
+    });
+    expect(global.Pebble.sendAppMessage.mock.calls[0][0].SAFETY_FLAGS).toBe(1 | 2 | 4);
+
+    // webviewclosed toggles bot on and top off, frunk off, unlock off -> bit 8 only
+    global.Pebble.emit('webviewclosed', {
+      response: encodeURIComponent(JSON.stringify({
+        confirmFrunk: false, confirmUnlock: false,
+        confirmTopBtn: false, confirmBotBtn: true
+      }))
+    });
+    expect(global.localStorage.getItem('confirm_top_btn')).toBe('0');
+    expect(global.localStorage.getItem('confirm_bot_btn')).toBe('1');
+    ackStatus('awake');
+    global.XMLHttpRequest.last().respond(200, {
+      state: 'online',
+      charge_state: { battery_level: 80, battery_range: 240 },
+      climate_state: { inside_temp: 20, driver_temp_setting: 21 },
+      vehicle_state: { locked: true }
+    });
+    expect(global.Pebble.sendAppMessage.mock.calls[1][0].SAFETY_FLAGS).toBe(8);
   });
 });
 

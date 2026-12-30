@@ -621,3 +621,56 @@ const char *button_action_toast(ButtonAction action, const VehicleState *s) {
     default:              return "";
   }
 }
+
+bool button_action_is_guardable(ButtonAction action) {
+  switch (action) {
+    case BTN_LOCK:
+    case BTN_CLIMATE:
+    case BTN_TRUNK:
+    case BTN_FRUNK:
+    case BTN_CHARGE_PORT:
+    case BTN_SENTRY:
+    case BTN_DEFROST:
+    case BTN_WINDOWS:
+    case BTN_FLASH:
+    case BTN_HONK:
+      return true;
+    case BTN_REFRESH:
+    case BTN_TEMP_STEPPER:
+    case BTN_VOICE:
+    default:
+      return false;
+  }
+}
+
+bool button_slot_requires_hold(ButtonAction action, const VehicleState *s,
+                               bool is_top, uint8_t safety_flags) {
+  if (!button_action_is_guardable(action)) return false;
+  uint8_t slot_bit = is_top ? SAFETY_CONFIRM_TOP_BTN : SAFETY_CONFIRM_BOT_BTN;
+  if (safety_flags & slot_bit) return true;
+  return cmd_requires_hold(button_action_cmd(action, s), safety_flags);
+}
+
+const char *button_action_hold_title(ButtonAction action, const VehicleState *s) {
+  switch (action) {
+    case BTN_LOCK:        return s->locked ? "UNLOCK DOORS" : "LOCK DOORS";
+    case BTN_CLIMATE:     return s->climate_on ? "CLIMATE OFF" : "CLIMATE ON";
+    case BTN_TRUNK:       return "OPEN TRUNK";
+    case BTN_FRUNK:       return "OPEN FRUNK";
+    case BTN_CHARGE_PORT: return "CHARGE PORT";
+    case BTN_SENTRY:      return (s->extra_flags & EXTRA_SENTRY_ON)   ? "SENTRY OFF"    : "SENTRY ON";
+    case BTN_DEFROST:     return (s->extra_flags & EXTRA_DEFROST_ON)  ? "DEFROST OFF"   : "MAX DEFROST";
+    case BTN_WINDOWS:     return (s->extra_flags & EXTRA_WINDOW_OPEN) ? "CLOSE WINDOWS" : "VENT WINDOWS";
+    case BTN_FLASH:       return "FLASH LIGHTS";
+    case BTN_HONK:        return "HONK HORN";
+    default:              return "CONFIRM";
+  }
+}
+
+const char *button_action_hold_sub(ButtonAction action, const VehicleState *s) {
+  switch (action) {
+    case BTN_FRUNK: return "No remote close";
+    case BTN_LOCK:  return s->locked ? "Hold to unlock" : "Hold to confirm";
+    default:        return "Hold to confirm";
+  }
+}

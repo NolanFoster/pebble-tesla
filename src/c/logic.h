@@ -111,9 +111,11 @@ typedef enum {
 TempTouchZone hit_test_temp_window(int x, int y, int w, int h, int ab_w);
 
 // Safety hold-to-confirm bitmask (sent phone->watch as SAFETY_FLAGS).
-#define SAFETY_CONFIRM_FRUNK  (1 << 0)
-#define SAFETY_CONFIRM_UNLOCK (1 << 1)
-#define SAFETY_DEFAULT        SAFETY_CONFIRM_FRUNK
+#define SAFETY_CONFIRM_FRUNK   (1 << 0)
+#define SAFETY_CONFIRM_UNLOCK  (1 << 1)
+#define SAFETY_CONFIRM_TOP_BTN (1 << 2)
+#define SAFETY_CONFIRM_BOT_BTN (1 << 3)
+#define SAFETY_DEFAULT         (SAFETY_CONFIRM_FRUNK | SAFETY_CONFIRM_TOP_BTN | SAFETY_CONFIRM_BOT_BTN)
 
 // Rich vehicle status bitmask from /state (sent phone->watch as EXTRA_FLAGS).
 #define EXTRA_SENTRY_ON   (1 << 0)
@@ -322,5 +324,10 @@ IconKind     button_action_icon(ButtonAction action, const VehicleState *s);
 const char  *button_action_badge(ButtonAction action, const VehicleState *s);
 int          button_action_cmd(ButtonAction action, const VehicleState *s);
 const char  *button_action_toast(ButtonAction action, const VehicleState *s);
+bool         button_action_is_guardable(ButtonAction action);
+bool         button_slot_requires_hold(ButtonAction action, const VehicleState *s,
+                                       bool is_top, uint8_t safety_flags);
+const char  *button_action_hold_title(ButtonAction action, const VehicleState *s);
+const char  *button_action_hold_sub(ButtonAction action, const VehicleState *s);
 
 #endif // LOGIC_H

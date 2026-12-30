@@ -643,6 +643,100 @@ void test_button_action_helpers(void) {
   TEST_ASSERT_EQUAL_STRING("Closing windows…", button_action_toast(BTN_WINDOWS, &s));
 }
 
+void test_button_slot_safety_guard(void) {
+  VehicleState s = base();
+  s.locked = true;
+  s.climate_on = false;
+  s.extra_flags = 0;
+
+  // All 10 vehicle-actuating actions are guardable
+  TEST_ASSERT_TRUE(button_action_is_guardable(BTN_LOCK));
+  TEST_ASSERT_TRUE(button_action_is_guardable(BTN_CLIMATE));
+  TEST_ASSERT_TRUE(button_action_is_guardable(BTN_TRUNK));
+  TEST_ASSERT_TRUE(button_action_is_guardable(BTN_FRUNK));
+  TEST_ASSERT_TRUE(button_action_is_guardable(BTN_CHARGE_PORT));
+  TEST_ASSERT_TRUE(button_action_is_guardable(BTN_SENTRY));
+  TEST_ASSERT_TRUE(button_action_is_guardable(BTN_DEFROST));
+  TEST_ASSERT_TRUE(button_action_is_guardable(BTN_WINDOWS));
+  TEST_ASSERT_TRUE(button_action_is_guardable(BTN_FLASH));
+  TEST_ASSERT_TRUE(button_action_is_guardable(BTN_HONK));
+
+  // Local/read-only actions and out-of-range values are never guardable
+  TEST_ASSERT_FALSE(button_action_is_guardable(BTN_REFRESH));
+  TEST_ASSERT_FALSE(button_action_is_guardable(BTN_TEMP_STEPPER));
+  TEST_ASSERT_FALSE(button_action_is_guardable(BTN_VOICE));
+  TEST_ASSERT_FALSE(button_action_is_guardable((ButtonAction)99));
+
+  // Trunk guarded ONLY on the slot with its safety bit set (More Controls stays unguarded)
+  TEST_ASSERT_FALSE(button_slot_requires_hold(BTN_TRUNK, &s, true,  0));
+  TEST_ASSERT_FALSE(button_slot_requires_hold(BTN_TRUNK, &s, false, 0));
+  TEST_ASSERT_TRUE( button_slot_requires_hold(BTN_TRUNK, &s, true,  SAFETY_CONFIRM_TOP_BTN));
+  TEST_ASSERT_FALSE(button_slot_requires_hold(BTN_TRUNK, &s, false, SAFETY_CONFIRM_TOP_BTN));
+  TEST_ASSERT_FALSE(button_slot_requires_hold(BTN_TRUNK, &s, true,  SAFETY_CONFIRM_BOT_BTN));
+  TEST_ASSERT_TRUE( button_slot_requires_hold(BTN_TRUNK, &s, false, SAFETY_CONFIRM_BOT_BTN));
+  TEST_ASSERT_FALSE(cmd_requires_hold(CMD_TRUNK, SAFETY_CONFIRM_TOP_BTN | SAFETY_CONFIRM_BOT_BTN));
+
+  // Harmless actions skip hold even when slot flags are enabled
+  uint8_t both_slots = SAFETY_CONFIRM_TOP_BTN | SAFETY_CONFIRM_BOT_BTN;
+  TEST_ASSERT_FALSE(button_slot_requires_hold(BTN_REFRESH,      &s, true,  both_slots));
+  TEST_ASSERT_FALSE(button_slot_requires_hold(BTN_REFRESH,      &s, false, both_slots));
+  TEST_ASSERT_FALSE(button_slot_requires_hold(BTN_TEMP_STEPPER, &s, true,  both_slots));
+  TEST_ASSERT_FALSE(button_slot_requires_hold(BTN_TEMP_STEPPER, &s, false, both_slots));
+  TEST_ASSERT_FALSE(button_slot_requires_hold(BTN_VOICE,        &s, true,  both_slots));
+  TEST_ASSERT_FALSE(button_slot_requires_hold(BTN_VOICE,        &s, false, both_slots));
+
+  // Existing Frunk & Unlock guards still apply even when slot bits are clear
+  TEST_ASSERT_TRUE(button_slot_requires_hold(BTN_FRUNK, &s, true,  SAFETY_CONFIRM_FRUNK));
+  TEST_ASSERT_TRUE(button_slot_requires_hold(BTN_FRUNK, &s, false, SAFETY_CONFIRM_FRUNK));
+  TEST_ASSERT_TRUE(button_slot_requires_hold(BTN_LOCK,  &s, true,  SAFETY_CONFIRM_UNLOCK));
+  TEST_ASSERT_FALSE(button_slot_requires_hold(BTN_LOCK, &s, true,  0));
+
+  // Default flags guard both side-button slots for all car actions, skip harmless ones,
+  // and keep More Controls Trunk unguarded.
+  TEST_ASSERT_TRUE( button_slot_requires_hold(BTN_LOCK,         &s, true,  SAFETY_DEFAULT));
+  TEST_ASSERT_TRUE( button_slot_requires_hold(BTN_CLIMATE,      &s, false, SAFETY_DEFAULT));
+  TEST_ASSERT_TRUE( button_slot_requires_hold(BTN_TRUNK,        &s, true,  SAFETY_DEFAULT));
+  TEST_ASSERT_TRUE( button_slot_requires_hold(BTN_TRUNK,        &s, false, SAFETY_DEFAULT));
+  TEST_ASSERT_FALSE(button_slot_requires_hold(BTN_REFRESH,      &s, true,  SAFETY_DEFAULT));
+  TEST_ASSERT_FALSE(button_slot_requires_hold(BTN_TEMP_STEPPER, &s, false, SAFETY_DEFAULT));
+  TEST_ASSERT_FALSE(button_slot_requires_hold(BTN_VOICE,        &s, true,  SAFETY_DEFAULT));
+  TEST_ASSERT_FALSE(cmd_requires_hold(CMD_TRUNK, SAFETY_DEFAULT));
+
+  // Slot guard protects locking too when unlocked
+  s.locked = false;
+  TEST_ASSERT_FALSE(button_slot_requires_hold(BTN_LOCK, &s, true, SAFETY_CONFIRM_UNLOCK));
+  TEST_ASSERT_TRUE( button_slot_requires_hold(BTN_LOCK, &s, true, SAFETY_CONFIRM_TOP_BTN));
+
+  // Hold titles and subtitles (closed / off / locked states)
+  s.locked = true;
+  s.climate_on = false;
+  s.extra_flags = 0;
+  TEST_ASSERT_EQUAL_STRING("UNLOCK DOORS",    button_action_hold_title(BTN_LOCK, &s));
+  TEST_ASSERT_EQUAL_STRING("Hold to unlock",  button_action_hold_sub(BTN_LOCK, &s));
+  TEST_ASSERT_EQUAL_STRING("CLIMATE ON",      button_action_hold_title(BTN_CLIMATE, &s));
+  TEST_ASSERT_EQUAL_STRING("OPEN TRUNK",      button_action_hold_title(BTN_TRUNK, &s));
+  TEST_ASSERT_EQUAL_STRING("Hold to confirm", button_action_hold_sub(BTN_TRUNK, &s));
+  TEST_ASSERT_EQUAL_STRING("OPEN FRUNK",      button_action_hold_title(BTN_FRUNK, &s));
+  TEST_ASSERT_EQUAL_STRING("No remote close", button_action_hold_sub(BTN_FRUNK, &s));
+  TEST_ASSERT_EQUAL_STRING("CHARGE PORT",     button_action_hold_title(BTN_CHARGE_PORT, &s));
+  TEST_ASSERT_EQUAL_STRING("SENTRY ON",       button_action_hold_title(BTN_SENTRY, &s));
+  TEST_ASSERT_EQUAL_STRING("MAX DEFROST",     button_action_hold_title(BTN_DEFROST, &s));
+  TEST_ASSERT_EQUAL_STRING("VENT WINDOWS",    button_action_hold_title(BTN_WINDOWS, &s));
+  TEST_ASSERT_EQUAL_STRING("FLASH LIGHTS",    button_action_hold_title(BTN_FLASH, &s));
+  TEST_ASSERT_EQUAL_STRING("HONK HORN",       button_action_hold_title(BTN_HONK, &s));
+
+  // Hold titles and subtitles (unlocked / on / open states)
+  s.locked = false;
+  s.climate_on = true;
+  s.extra_flags = EXTRA_SENTRY_ON | EXTRA_DEFROST_ON | EXTRA_WINDOW_OPEN;
+  TEST_ASSERT_EQUAL_STRING("LOCK DOORS",      button_action_hold_title(BTN_LOCK, &s));
+  TEST_ASSERT_EQUAL_STRING("Hold to confirm", button_action_hold_sub(BTN_LOCK, &s));
+  TEST_ASSERT_EQUAL_STRING("CLIMATE OFF",     button_action_hold_title(BTN_CLIMATE, &s));
+  TEST_ASSERT_EQUAL_STRING("SENTRY OFF",      button_action_hold_title(BTN_SENTRY, &s));
+  TEST_ASSERT_EQUAL_STRING("DEFROST OFF",     button_action_hold_title(BTN_DEFROST, &s));
+  TEST_ASSERT_EQUAL_STRING("CLOSE WINDOWS",   button_action_hold_title(BTN_WINDOWS, &s));
+}
+
 void test_small_buffer_is_null_terminated(void) {
   char buf[8];
   VehicleState s = base();
@@ -684,6 +778,7 @@ int main(void) {
   RUN_TEST(test_hit_test_main_card);
   RUN_TEST(test_hit_test_temp_and_tile_formatters);
   RUN_TEST(test_button_action_helpers);
+  RUN_TEST(test_button_slot_safety_guard);
   RUN_TEST(test_small_buffer_is_null_terminated);
   return UNITY_END();
 }

@@ -96,7 +96,7 @@ static int          s_stepper_temp = 21;
 static bool         s_stepper_dirty = false;
 static AppTimer    *s_temp_debounce_timer = NULL;
 
-// Hold-to-confirm safety guard sub-window (Frunk / optional Unlock)
+// Hold-to-confirm safety guard sub-window (Frunk / optional Unlock / Side Buttons)
 static Window      *s_hold_window;
 static Layer       *s_hold_layer;
 static TeslaCommand s_hold_cmd = CMD_FRUNK;
@@ -873,17 +873,23 @@ static void trigger_climate_toggle(void) {
   show_toast(s_climate_on ? "Climate off…" : "Climate on…", 0, false, true);
 }
 
-static void trigger_button_action(ButtonAction act) {
-  if (act == BTN_LOCK) { trigger_lock_toggle(); return; }
-  if (act == BTN_CLIMATE) { trigger_climate_toggle(); return; }
-  if (act == BTN_FRUNK && cmd_requires_hold(CMD_FRUNK, s_safety_flags)) {
-    push_hold_window(CMD_FRUNK, "OPEN FRUNK", "No remote close", "Opening frunk…");
+static void trigger_button_action(ButtonAction act, bool is_top) {
+  VehicleState st = current_state();
+  if (button_slot_requires_hold(act, &st, is_top, s_safety_flags)) {
+    int cmd = button_action_cmd(act, &st);
+    if (cmd >= 0) {
+      push_hold_window((TeslaCommand)cmd,
+                       button_action_hold_title(act, &st),
+                       button_action_hold_sub(act, &st),
+                       button_action_toast(act, &st));
+    }
     return;
   }
+  if (act == BTN_LOCK) { trigger_lock_toggle(); return; }
+  if (act == BTN_CLIMATE) { trigger_climate_toggle(); return; }
   if (act == BTN_DEFROST) { trigger_defrost_toggle(); return; }
   if (act == BTN_TEMP_STEPPER) { push_temp_window(); return; }
   if (act == BTN_VOICE) { start_voice_command(); return; }
-  VehicleState st = current_state();
   int cmd = button_action_cmd(act, &st);
   if (cmd >= 0) {
     send_command((TeslaCommand)cmd, 0);
@@ -894,13 +900,13 @@ static void trigger_button_action(ButtonAction act) {
 static void ab_up_click(ClickRecognizerRef rec, void *ctx) {
   cancel_quick_action();
   haptic_tap();
-  trigger_button_action((ButtonAction)s_top_btn);
+  trigger_button_action((ButtonAction)s_top_btn, true);
 }
 
 static void ab_down_click(ClickRecognizerRef rec, void *ctx) {
   cancel_quick_action();
   haptic_tap();
-  trigger_button_action((ButtonAction)s_bot_btn);
+  trigger_button_action((ButtonAction)s_bot_btn, false);
 }
 
 static void ab_down_long_click(ClickRecognizerRef rec, void *ctx) {
@@ -1211,7 +1217,7 @@ static void push_temp_window(void) {
 }
 
 // ---------------------------------------------------------------------------
-// Hold-to-confirm safety guard sub-window (Frunk / optional Unlock)
+// Hold-to-confirm safety guard sub-window (Frunk / optional Unlock / Side Buttons)
 // ---------------------------------------------------------------------------
 static void cancel_hold_timer(void) {
   if (s_hold_timer) {
@@ -1819,7 +1825,7 @@ static void touch_handler(const TouchEvent *event, void *context) {
       case TOUCH_ACTION_UP:
         cancel_quick_action();
         haptic_tap();
-        trigger_button_action((ButtonAction)s_top_btn);
+        trigger_button_action((ButtonAction)s_top_btn, true);
         break;
       case TOUCH_ACTION_SELECT:
         cancel_quick_action();
@@ -1829,7 +1835,7 @@ static void touch_handler(const TouchEvent *event, void *context) {
       case TOUCH_ACTION_DOWN:
         cancel_quick_action();
         haptic_tap();
-        trigger_button_action((ButtonAction)s_bot_btn);
+        trigger_button_action((ButtonAction)s_bot_btn, false);
         break;
       case TOUCH_CLIMATE_ROW:
         cancel_quick_action();

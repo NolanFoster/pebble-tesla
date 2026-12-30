@@ -58,6 +58,8 @@ function getConfig() {
     showClock: localStorage.getItem('show_clock') !== '0', // default on (absent → shown)
     confirmFrunk: localStorage.getItem('confirm_frunk') !== '0', // default on (Model 3/Y can't close remotely)
     confirmUnlock: localStorage.getItem('confirm_unlock') === '1', // default off
+    confirmTopBtn: localStorage.getItem('confirm_top_btn') !== '0', // default on
+    confirmBotBtn: localStorage.getItem('confirm_bot_btn') !== '0', // default on
     quickAction: Math.max(0, Math.min(4, parseInt(localStorage.getItem('quick_action') || '0', 10) || 0)),
     topBtn: parseBtnSetting(localStorage.getItem('top_btn'), 0),
     botBtn: parseBtnSetting(localStorage.getItem('bot_btn'), 1),
@@ -266,7 +268,10 @@ function pushState(s, awake) {
 
   var outsideTemp = (climate.outside_temp != null)
     ? maybeF(Math.round(climate.outside_temp)) : -999;
-  var safetyFlags = (cfg.confirmFrunk ? 1 : 0) | (cfg.confirmUnlock ? 2 : 0);
+  var safetyFlags = (cfg.confirmFrunk ? 1 : 0) |
+                    (cfg.confirmUnlock ? 2 : 0) |
+                    (cfg.confirmTopBtn ? 4 : 0) |
+                    (cfg.confirmBotBtn ? 8 : 0);
   var extraFlags = extractExtraFlags(s);
 
   var dict = {
@@ -686,6 +691,8 @@ Pebble.addEventListener('webviewclosed', function (e) {
   localStorage.setItem('show_clock', cfg.showClock ? '1' : '0');
   localStorage.setItem('confirm_frunk', cfg.confirmFrunk === false ? '0' : '1');
   localStorage.setItem('confirm_unlock', cfg.confirmUnlock ? '1' : '0');
+  localStorage.setItem('confirm_top_btn', cfg.confirmTopBtn === false ? '0' : '1');
+  localStorage.setItem('confirm_bot_btn', cfg.confirmBotBtn === false ? '0' : '1');
   var qa = parseInt(cfg.quickAction, 10);
   if (isNaN(qa)) qa = 0;
   localStorage.setItem('quick_action', String(Math.max(0, Math.min(4, qa))));
@@ -734,6 +741,8 @@ function buildConfigHtml(cfg) {
   var hasToken = cfg.token ? 'true' : 'false';
   var confirmFrunk = cfg.confirmFrunk !== false;
   var confirmUnlock = !!cfg.confirmUnlock;
+  var confirmTopBtn = cfg.confirmTopBtn !== false;
+  var confirmBotBtn = cfg.confirmBotBtn !== false;
   var quickAction = Math.max(0, Math.min(4, parseInt(cfg.quickAction, 10) || 0));
   var topBtn = parseBtnSetting(cfg.topBtn, 0);
   var botBtn = parseBtnSetting(cfg.botBtn, 1);
@@ -796,9 +805,11 @@ function buildConfigHtml(cfg) {
     '<label>Side Buttons</label>' +
     '<div class="note" style="margin-top:0;margin-bottom:6px">Top Button (Up)</div>' +
     '<select id="topbtn">' + buildBtnOptionsHtml(topBtn) + '</select>' +
-    '<div class="note" style="margin-top:10px;margin-bottom:6px">Bottom Button (Down)</div>' +
+    '<div class="row" style="margin-top:8px"><input id="confirmtopbtn" type="checkbox" ' + (confirmTopBtn ? 'checked' : '') + '><span>Hold-to-confirm Top Button</span></div>' +
+    '<div class="note" style="margin-top:12px;margin-bottom:6px">Bottom Button (Down)</div>' +
     '<select id="botbtn">' + buildBtnOptionsHtml(botBtn) + '</select>' +
-    '<p class="note">Long-press Bottom always opens Temp Stepper; long-press Select starts Voice Command.</p>' +
+    '<div class="row" style="margin-top:8px"><input id="confirmbotbtn" type="checkbox" ' + (confirmBotBtn ? 'checked' : '') + '><span>Hold-to-confirm Bottom Button</span></div>' +
+    '<p class="note">Hold-to-confirm guards any car action assigned to a button (Refresh, Temp Stepper, and Voice open immediately). Long-press Bottom always opens Temp Stepper; long-press Select starts Voice Command.</p>' +
     '<button type="button" class="save" onclick="save()">Save</button>' +
     '</div><script>' +
     'var SAVED_VEHICLES=' + vehiclesJson + ';' +
@@ -862,10 +873,12 @@ function buildConfigHtml(cfg) {
     'var c=document.getElementById("showclock").checked;' +
     'var cf=document.getElementById("confirmfrunk").checked;' +
     'var cu=document.getElementById("confirmunlock").checked;' +
+    'var ct=document.getElementById("confirmtopbtn").checked;' +
+    'var cb=document.getElementById("confirmbotbtn").checked;' +
     'var qa=parseInt(document.getElementById("quickaction").value,10)||0;' +
     'var tb=parseInt(document.getElementById("topbtn").value,10);if(isNaN(tb))tb=0;' +
     'var bb=parseInt(document.getElementById("botbtn").value,10);if(isNaN(bb))bb=1;' +
-    'var out={vin:v,useFahrenheit:f,useKm:k,showClock:c,confirmFrunk:cf,confirmUnlock:cu,quickAction:qa,topBtn:tb,botBtn:bb,vehicles:SAVED_VEHICLES};' +
+    'var out={vin:v,useFahrenheit:f,useKm:k,showClock:c,confirmFrunk:cf,confirmUnlock:cu,confirmTopBtn:ct,confirmBotBtn:cb,quickAction:qa,topBtn:tb,botBtn:bb,vehicles:SAVED_VEHICLES};' +
     'if(t){out.token=t;}' +
     'var rt=(location.href.match(/[?&]return_to=([^&#]*)/)||[])[1];' +
     'var base=rt?decodeURIComponent(rt):"pebblejs://close#";' +
