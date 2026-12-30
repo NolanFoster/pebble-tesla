@@ -952,3 +952,176 @@ describe('Phase 3: voice commands, quick launch, and rich glance', function () {
     expect(m.parseBtnSetting(null, 1)).toBe(1);
   });
 });
+
+describe('Asleep network-error recovery', function () {
+  test('tessie treats HTTP status 0 as Network error', function () {
+    var m = load(CONFIGURED);
+    var cb = jest.fn();
+    m.tessie('GET', '/status', cb);
+    global.XMLHttpRequest.last().respond(0, '');
+    expect(cb).toHaveBeenCalledWith('Network error');
+    expect(m.isTransientError('Network error')).toBe(true);
+    expect(m.isTransientError('HTTP 408')).toBe(true);
+    expect(m.isTransientError('HTTP 503')).toBe(true);
+    expect(m.isTransientError('Auth failed — check token')).toBe(false);
+    expect(m.isTransientError('HTTP 401')).toBe(false);
+  });
+
+  test('refreshState falls back to cached /state when live read hits Network error or 408', function () {
+    var m = load(CONFIGURED);
+    m.refreshState();
+    ackStatus('awake');
+    var live = global.XMLHttpRequest.last();
+    expect(live.url).toContain('/state?use_cache=false');
+    live.fail(); // Network error
+
+    var fallback = global.XMLHttpRequest.last();
+    expect(fallback.url).toMatch(/\/state$/);
+    fallback.respond(200, {
+      state: 'asleep',
+      charge_state: { battery_level: 77, battery_range: 220 },
+      climate_state: { inside_temp: 20, driver_temp_setting: 21 },
+      vehicle_state: { locked: true }
+    });
+    var dict = global.Pebble.sendAppMessage.mock.calls[0][0];
+    expect(dict.BATTERY).toBe(77);
+    expect(dict.AWAKE).toBe(-1);
+
+    // HTTP 408 reports AWAKE_ASLEEP (0)
+    global.Pebble.sendAppMessage.mockClear();
+    m.refreshState();
+    ackStatus('awake');
+    global.XMLHttpRequest.last().respond(408, '');
+    var fallback408 = global.XMLHttpRequest.last();
+    expect(fallback408.url).toMatch(/\/state$/);
+    fallback408.respond(200, {
+      charge_state: { battery_level: 76, battery_range: 215 },
+      vehicle_state: { locked: true }
+    });
+    expect(global.Pebble.sendAppMessage.mock.calls[0][0].AWAKE).toBe(0);
+  });
+
+  test('ensureAwake succeeds when POST /wake drops but /status shows car is awake', function () {
+    var m = load(CONFIGURED);
+    var then = jest.fn();
+    m.ensureAwake(then);
+    ackStatus('asleep');
+    global.XMLHttpRequest.last().fail(); // socket dropped mid-wake
+    var check = global.XMLHttpRequest.last();
+    expect(check.url).toContain('/status');
+    check.respond(200, { status: 'awake' });
+    expect(then).toHaveBeenCalledWith(true);
+    expect(global.Pebble.sendAppMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ ERROR: expect.any(String) }),
+      expect.any(Function), expect.any(Function));
+  });
+
+  test('ensureAwake retries POST /wake after 1.5s when still asleep after a drop', function () {
+    jest.useFakeTimers();
+    var m = load(CONFIGURED);
+    var then = jest.fn();
+    m.ensureAwake(then);
+    ackStatus('asleep');
+    global.XMLHttpRequest.last().fail(); // first /wake dropped
+    global.XMLHttpRequest.last().respond(200, { status: 'asleep' });
+    expect(then).not.toHaveBeenCalled();
+
+    jest.advanceTimersByTime(1500);
+    var retryWake = global.XMLHttpRequest.last();
+    expect(retryWake.method).toBe('POST');
+    expect(retryWake.url).toContain('/wake');
+    retryWake.respond(200, { result: true });
+    expect(then).toHaveBeenCalledWith(true);
+  });
+
+  test('ensureAwake retries a transient failure on initial GET /status', function () {
+    jest.useFakeTimers();
+    var m = load(CONFIGURED);
+    var then = jest.fn();
+    m.ensureAwake(then);
+    global.XMLHttpRequest.last().fail();
+    expect(then).not.toHaveBeenCalled();
+
+    jest.advanceTimersByTime(1000);
+    var retryStatus = global.XMLHttpRequest.last();
+    expect(retryStatus.url).toContain('/status');
+    retryStatus.respond(200, { status: 'awake' });
+    expect(then).toHaveBeenCalledWith(false);
+  });
+
+  test('doCommand wakes and retries idempotent LOCK when stale /status said awake but command dropped while asleep', function () {
+    var m = load(CONFIGURED);
+    m.handleCommand(m.CMD.LOCK);
+    ackStatus('awake');
+    global.XMLHttpRequest.last().fail(); // dropped because car fell asleep
+
+    var recheck = global.XMLHttpRequest.last();
+    expect(recheck.url).toContain('/status');
+    recheck.respond(200, { status: 'asleep' });
+
+    var wake = global.XMLHttpRequest.last();
+    expect(wake.url).toContain('/wake');
+    wake.respond(200, { result: true });
+
+    var retryCmd = global.XMLHttpRequest.last();
+    expect(retryCmd.url).toContain('/command/lock');
+    retryCmd.respond(200, { result: true });
+    expect(global.Pebble.sendAppMessage).toHaveBeenCalledWith(
+      { STATUS: 'Locked' }, expect.any(Function), expect.any(Function));
+  });
+
+  test('doCommand does NOT double-fire non-idempotent TRUNK/FRUNK after dropped response even if waiting_for_sleep', function () {
+    var m = load(CONFIGURED);
+    m.handleCommand(m.CMD.TRUNK);
+    ackStatus('awake');
+    global.XMLHttpRequest.last().fail();
+    var trunkCalls = global.XMLHttpRequest.instances.filter(function (x) {
+      return x.url.indexOf('/command/activate_rear_trunk') !== -1;
+    });
+    expect(trunkCalls.length).toBe(1);
+    expect(global.Pebble.sendAppMessage).toHaveBeenCalledWith(
+      { ERROR: 'Network error' }, expect.any(Function), expect.any(Function));
+
+    global.Pebble.sendAppMessage.mockClear();
+    m.handleCommand(m.CMD.FRUNK);
+    ackStatus('awake');
+    global.XMLHttpRequest.last().fail();
+    var frunkCalls = global.XMLHttpRequest.instances.filter(function (x) {
+      return x.url.indexOf('/command/activate_front_trunk') !== -1;
+    });
+    expect(frunkCalls.length).toBe(1);
+    expect(global.Pebble.sendAppMessage).toHaveBeenCalledWith(
+      { ERROR: 'Network error' }, expect.any(Function), expect.any(Function));
+  });
+
+  test('refreshAfterCommand retries silently on transient error and avoids error toast', function () {
+    jest.useFakeTimers();
+    var m = load(CONFIGURED);
+    m.handleCommand(m.CMD.LOCK);
+    ackStatus('awake');
+    global.XMLHttpRequest.last().respond(200, { result: true });
+    global.Pebble.sendAppMessage.mockClear();
+
+    // Exhaust all 4 live polls with transient network errors
+    jest.advanceTimersByTime(800);
+    global.XMLHttpRequest.last().fail();
+    jest.advanceTimersByTime(1500);
+    global.XMLHttpRequest.last().fail();
+    jest.advanceTimersByTime(1500);
+    global.XMLHttpRequest.last().fail();
+    jest.advanceTimersByTime(1500);
+    global.XMLHttpRequest.last().fail();
+
+    // Final silent cached fallback succeeds without emitting ERROR
+    var cached = global.XMLHttpRequest.last();
+    expect(cached.url).toMatch(/\/state$/);
+    cached.respond(200, {
+      charge_state: { battery_level: 80, battery_range: 230 },
+      vehicle_state: { locked: true }
+    });
+    expect(global.Pebble.sendAppMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ ERROR: expect.any(String) }),
+      expect.any(Function), expect.any(Function));
+    expect(global.Pebble.sendAppMessage.mock.calls[0][0].BATTERY).toBe(80);
+  });
+});
