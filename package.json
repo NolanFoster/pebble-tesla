@@ -79,6 +79,12 @@
         { "type": "bitmap", "name": "ICON_TRUNK",             "file": "images/trunk.png" },
         { "type": "bitmap", "name": "ICON_CHARGE",            "file": "images/charge.png" },
         { "type": "bitmap", "name": "ICON_REFRESH",           "file": "images/refresh.png" },
+        { "type": "bitmap", "name": "ICON_SENTRY",            "file": "images/sentry.png" },
+        { "type": "bitmap", "name": "ICON_DEFROST",           "file": "images/defrost.png" },
+        { "type": "bitmap", "name": "ICON_WINDOWS",           "file": "images/windows.png" },
+        { "type": "bitmap", "name": "ICON_FLASH",             "file": "images/flash.png" },
+        { "type": "bitmap", "name": "ICON_HONK",              "file": "images/honk.png" },
+        { "type": "bitmap", "name": "ICON_VOICE",             "file": "images/voice.png" },
         { "type": "bitmap", "name": "ICON_LOCKED_DARK",       "file": "images/locked_black.png" },
         { "type": "bitmap", "name": "ICON_UNLOCKED_DARK",     "file": "images/unlocked_black.png" },
         { "type": "bitmap", "name": "ICON_SETTINGS_DARK",     "file": "images/settings_black.png" },
@@ -89,7 +95,13 @@
         { "type": "bitmap", "name": "ICON_FRUNK_DARK",        "file": "images/frunk_black.png" },
         { "type": "bitmap", "name": "ICON_TRUNK_DARK",        "file": "images/trunk_black.png" },
         { "type": "bitmap", "name": "ICON_CHARGE_DARK",       "file": "images/charge_black.png" },
-        { "type": "bitmap", "name": "ICON_REFRESH_DARK",      "file": "images/refresh_black.png" }
+        { "type": "bitmap", "name": "ICON_REFRESH_DARK",      "file": "images/refresh_black.png" },
+        { "type": "bitmap", "name": "ICON_SENTRY_DARK",       "file": "images/sentry_black.png" },
+        { "type": "bitmap", "name": "ICON_DEFROST_DARK",      "file": "images/defrost_black.png" },
+        { "type": "bitmap", "name": "ICON_WINDOWS_DARK",      "file": "images/windows_black.png" },
+        { "type": "bitmap", "name": "ICON_FLASH_DARK",        "file": "images/flash_black.png" },
+        { "type": "bitmap", "name": "ICON_HONK_DARK",         "file": "images/honk_black.png" },
+        { "type": "bitmap", "name": "ICON_VOICE_DARK",        "file": "images/voice_black.png" }
       ]
     },
     "publishedMedia": [

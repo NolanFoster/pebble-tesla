@@ -312,6 +312,12 @@ typedef enum {
   ICON_KIND_FRUNK,         // open frunk
   ICON_KIND_CHARGE,        // charge port
   ICON_KIND_REFRESH,       // refresh state
+  ICON_KIND_SENTRY,        // sentry mode
+  ICON_KIND_DEFROST,       // max defrost
+  ICON_KIND_WINDOWS,       // vent / close windows
+  ICON_KIND_FLASH,         // flash lights
+  ICON_KIND_HONK,          // honk horn
+  ICON_KIND_VOICE,         // voice command
   ICON_KIND_NONE,          // no bitmap -> draw 3-char badge
 } IconKind;
 

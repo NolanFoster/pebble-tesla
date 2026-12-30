@@ -566,20 +566,21 @@ IconKind button_action_icon(ButtonAction action, const VehicleState *s) {
     case BTN_TRUNK:       return ICON_KIND_TRUNK;
     case BTN_FRUNK:       return ICON_KIND_FRUNK;
     case BTN_CHARGE_PORT: return ICON_KIND_CHARGE;
+    case BTN_SENTRY:      return ICON_KIND_SENTRY;
+    case BTN_DEFROST:     return ICON_KIND_DEFROST;
+    case BTN_WINDOWS:     return ICON_KIND_WINDOWS;
+    case BTN_FLASH:       return ICON_KIND_FLASH;
+    case BTN_HONK:        return ICON_KIND_HONK;
     case BTN_REFRESH:     return ICON_KIND_REFRESH;
+    case BTN_VOICE:       return ICON_KIND_VOICE;
     default:              return ICON_KIND_NONE;
   }
 }
 
 const char *button_action_badge(ButtonAction action, const VehicleState *s) {
+  (void)s;
   switch (action) {
-    case BTN_SENTRY:       return (s->extra_flags & EXTRA_SENTRY_ON)   ? "SEN*" : "SEN";
-    case BTN_DEFROST:      return (s->extra_flags & EXTRA_DEFROST_ON)  ? "DEF*" : "DEF";
-    case BTN_WINDOWS:      return (s->extra_flags & EXTRA_WINDOW_OPEN) ? "CLS"  : "VNT";
     case BTN_TEMP_STEPPER: return "TMP";
-    case BTN_FLASH:        return "FLS";
-    case BTN_HONK:         return "HNK";
-    case BTN_VOICE:        return "MIC";
     default:               return NULL;
   }
 }
