@@ -29,6 +29,17 @@ var API_BASE = 'https://api.tessie.com';
 var REFRESH_FIRST_MS = 800;   // wait before the first read after a command
 var REFRESH_RETRY_MS = 1500;  // gap between subsequent reads while state lags
 var REFRESH_MAX_READS = 4;    // give up after this many reads (~5s of polling)
+var WAKE_RETRY_DELAY_MS = 1500;   // delay before retrying a dropped /wake call
+var STATUS_RETRY_DELAY_MS = 1000; // delay before retrying a dropped /status check
+
+function isTransientError(err) {
+  return err === 'Network error' ||
+         err === 'Timed out (car asleep?)' ||
+         err === 'HTTP 408' ||
+         err === 'HTTP 502' ||
+         err === 'HTTP 503' ||
+         err === 'HTTP 504';
+}
 
 // ---- Config persisted via localStorage (set by config page) ----
 function parseBtnSetting(raw, fallback) {
@@ -84,7 +95,9 @@ function tessie(method, path, cb, timeoutMs) {
   xhr.setRequestHeader('Authorization', 'Bearer ' + cfg.token);
   xhr.timeout = timeoutMs || 35000; // commands can take a while if the car is asleep
   xhr.onload = function () {
-    if (xhr.status >= 200 && xhr.status < 300) {
+    if (xhr.status === 0) {
+      cb('Network error');
+    } else if (xhr.status >= 200 && xhr.status < 300) {
       var data = null;
       try { data = JSON.parse(xhr.responseText); } catch (e) {}
       cb(null, data);
@@ -174,7 +187,21 @@ function refreshVehicleData(awake) {
   // is AWAKE_AWAKE; asleep/waiting/unknown all fall back to the cached read.
   var path = (awake === 1) ? '/state?use_cache=false' : '/state';
   tessie('GET', path, function (err, s) {
-    if (err) { sendError(err); return; }
+    if (err) {
+      // If /status was stale and the car fell asleep right as we requested a
+      // live read, fall back to Tessie's cached snapshot instead of erroring.
+      if (awake === 1 && isTransientError(err)) {
+        var fallbackAwake = (err === 'HTTP 408') ? 0 : -1;
+        tessie('GET', '/state', function (cerr, cs) {
+          if (cerr) { sendError(cerr); return; }
+          if (!cs) { sendError('No state'); return; }
+          pushState(cs, fallbackAwake);
+        });
+        return;
+      }
+      sendError(err);
+      return;
+    }
     if (!s) { sendError('No state'); return; }
     pushState(s, awake);
   });
@@ -329,7 +356,22 @@ function updateGlance(v) {
 // frunk/trunk, which have no status row), the first read is enough.
 function refreshAfterCommand(isSettled, readsLeft) {
   tessie('GET', '/state?use_cache=false', function (err, s) {
-    if (err) { sendError(err); return; }
+    if (err) {
+      if (isTransientError(err)) {
+        if (readsLeft > 1) {
+          setTimeout(function () { refreshAfterCommand(isSettled, readsLeft - 1); }, REFRESH_RETRY_MS);
+        } else {
+          // Silent cached fallback so a transient poll error never overwrites
+          // the confirmation toast of a command that already succeeded.
+          tessie('GET', '/state', function (cerr, cs) {
+            if (!cerr && cs) pushState(cs, -1 /* AWAKE_UNKNOWN */);
+          });
+        }
+        return;
+      }
+      sendError(err);
+      return;
+    }
     if (!s) { sendError('No state'); return; }
     pushState(s, 1 /* AWAKE_AWAKE */);
     if (isSettled && !isSettled(s) && readsLeft > 1) {
@@ -346,36 +388,99 @@ function isSentryOn(s)  { return !!(s.vehicle_state && s.vehicle_state.sentry_mo
 function isDefrostOn(s) { return !!(s.climate_state && s.climate_state.is_front_defroster_on); }
 
 // ---- Command dispatch ----
-// Tesla commands only succeed when the car is awake. Check status; if it isn't
-// awake, POST /wake (Tessie blocks up to 90s, then returns result:false) before
-// running `then`.
-function ensureAwake(then) {
+// Wake the car, recovering cleanly when a mobile HTTP stack drops a long-held
+// POST /wake socket while Tessie is already waking the vehicle in the background.
+function wakeWithRetry(onAwake, onError, attemptsLeft) {
+  tessie('POST', '/wake', function (werr, wd) {
+    if (!werr) {
+      if (wd && wd.result === false) { onError('Wake timed out'); return; }
+      onAwake();
+      return;
+    }
+    if (isTransientError(werr) && attemptsLeft > 0) {
+      tessie('GET', '/status', function (serr, st) {
+        if (!serr && st && st.status === 'awake') {
+          onAwake();
+          return;
+        }
+        setTimeout(function () {
+          wakeWithRetry(onAwake, onError, attemptsLeft - 1);
+        }, WAKE_RETRY_DELAY_MS);
+      });
+      return;
+    }
+    onError(werr);
+  }, 95000);
+}
+
+// Tesla commands only succeed when the car is awake. Check status (retrying a
+// dropped /status read once); if it isn't awake, wake first before running
+// `then(didWake)`.
+function ensureAwake(then, statusRetriesLeft) {
+  if (statusRetriesLeft == null) statusRetriesLeft = 1;
   tessie('GET', '/status', function (err, st) {
-    if (err) { sendError(err); return; }
-    if (st && st.status === 'awake') { then(); return; }
+    if (err) {
+      if (isTransientError(err) && statusRetriesLeft > 0) {
+        setTimeout(function () {
+          ensureAwake(then, statusRetriesLeft - 1);
+        }, STATUS_RETRY_DELAY_MS);
+        return;
+      }
+      sendError(err);
+      return;
+    }
+    if (st && st.status === 'awake') { then(false); return; }
     sendToWatch({ STATUS: 'Waking…' });
-    tessie('POST', '/wake', function (werr, wd) {
-      if (werr) { sendError(werr); return; }
-      if (wd && wd.result === false) { sendError('Wake timed out'); return; }
-      then();
-    }, 95000);
+    wakeWithRetry(function () { then(true); }, sendError, 1);
+  });
+}
+
+function postCommandWithWakeRetry(path, isIdempotent, onSuccess) {
+  ensureAwake(function (didWake) {
+    tessie('POST', path, function (err, data) {
+      if (!err) { onSuccess(data); return; }
+      if (isTransientError(err) && !didWake) {
+        tessie('GET', '/status', function (serr, st) {
+          if (serr || !st) { sendError(err); return; }
+          if (st.status !== 'awake') {
+            // Confirmed asleep/transitioning — safe to wake and retry once.
+            sendToWatch({ STATUS: 'Waking…' });
+            wakeWithRetry(function () {
+              tessie('POST', path, function (rerr, rdata) {
+                if (rerr) { sendError(rerr); return; }
+                onSuccess(rdata);
+              });
+            }, sendError, 1);
+          } else if (isIdempotent) {
+            tessie('POST', path, function (rerr, rdata) {
+              if (rerr) { sendError(rerr); return; }
+              onSuccess(rdata);
+            });
+          } else {
+            // Avoid double-firing non-idempotent commands (e.g. Frunk/Trunk)
+            // when the car was already awake and the request may have landed.
+            sendError(err);
+          }
+        });
+        return;
+      }
+      sendError(err);
+    });
   });
 }
 
 function doCommand(path, okMsg, isSettled) {
-  ensureAwake(function () {
-    tessie('POST', path + '?wait_for_completion=true', function (err, data) {
-      if (err) { sendError(err); return; }
-      if (data && data.result === false) {
-        sendError('Command rejected');
-        return;
-      }
-      sendToWatch({ STATUS: okMsg });
-      // re-read state until it reflects the command (Tesla's report can lag)
-      setTimeout(function () {
-        refreshAfterCommand(isSettled, REFRESH_MAX_READS);
-      }, REFRESH_FIRST_MS);
-    });
+  var isIdempotent = !!isSettled || /close_windows/.test(path);
+  postCommandWithWakeRetry(path + '?wait_for_completion=true', isIdempotent, function (data) {
+    if (data && data.result === false) {
+      sendError('Command rejected');
+      return;
+    }
+    sendToWatch({ STATUS: okMsg });
+    // re-read state until it reflects the command (Tesla's report can lag)
+    setTimeout(function () {
+      refreshAfterCommand(isSettled, REFRESH_MAX_READS);
+    }, REFRESH_FIRST_MS);
   });
 }
 
@@ -384,20 +489,17 @@ function setTemperature(deltaC) {
   var base = cfg.lastTarget;            // stored in °C
   var next = Math.max(15, Math.min(28, base + deltaC));
   localStorage.setItem('last_target', String(next));
-  ensureAwake(function () {
-    // Tessie Set Temperatures expects Celsius via ?temperature=
-    tessie('POST', '/command/set_temperatures?temperature=' + next, function (err, data) {
-      if (err) { sendError(err); return; }
-      // Confirm in the user's preferred unit (the target is tracked in °C).
-      var shown = cfg.useFahrenheit ? Math.round(next * 9 / 5 + 32) : next;
-      sendToWatch({ STATUS: 'Set ' + shown + (cfg.useFahrenheit ? '°F' : '°C') });
-      setTimeout(function () {
-        refreshAfterCommand(function (s) {
-          return s.climate_state &&
-            Math.round(s.climate_state.driver_temp_setting) === next;
-        }, REFRESH_MAX_READS);
-      }, REFRESH_FIRST_MS);
-    });
+  // Tessie Set Temperatures expects Celsius via ?temperature=
+  postCommandWithWakeRetry('/command/set_temperatures?temperature=' + next, true, function () {
+    // Confirm in the user's preferred unit (the target is tracked in °C).
+    var shown = cfg.useFahrenheit ? Math.round(next * 9 / 5 + 32) : next;
+    sendToWatch({ STATUS: 'Set ' + shown + (cfg.useFahrenheit ? '°F' : '°C') });
+    setTimeout(function () {
+      refreshAfterCommand(function (s) {
+        return s.climate_state &&
+          Math.round(s.climate_state.driver_temp_setting) === next;
+      }, REFRESH_MAX_READS);
+    }, REFRESH_FIRST_MS);
   });
 }
 
@@ -411,18 +513,15 @@ function setExactTemperature(displayTemp) {
     ? Math.max(59, Math.min(82, Math.round(displayTemp)))
     : targetC;
   localStorage.setItem('last_target', String(targetC));
-  ensureAwake(function () {
-    tessie('POST', '/command/set_temperatures?temperature=' + targetC, function (err, data) {
-      if (err) { sendError(err); return; }
-      if (data && data.result === false) { sendError('Command rejected'); return; }
-      sendToWatch({ STATUS: 'Set ' + shown + (cfg.useFahrenheit ? '°F' : '°C') });
-      setTimeout(function () {
-        refreshAfterCommand(function (s) {
-          return s.climate_state &&
-            Math.abs(s.climate_state.driver_temp_setting - targetC) < 0.25;
-        }, REFRESH_MAX_READS);
-      }, REFRESH_FIRST_MS);
-    });
+  postCommandWithWakeRetry('/command/set_temperatures?temperature=' + targetC, true, function (data) {
+    if (data && data.result === false) { sendError('Command rejected'); return; }
+    sendToWatch({ STATUS: 'Set ' + shown + (cfg.useFahrenheit ? '°F' : '°C') });
+    setTimeout(function () {
+      refreshAfterCommand(function (s) {
+        return s.climate_state &&
+          Math.abs(s.climate_state.driver_temp_setting - targetC) < 0.25;
+      }, REFRESH_MAX_READS);
+    }, REFRESH_FIRST_MS);
   });
 }
 
@@ -433,17 +532,14 @@ function setChargeLimit(deltaPct) {
   var cfg = getConfig();
   var next = Math.max(50, Math.min(100, cfg.lastLimit + deltaPct));
   localStorage.setItem('last_limit', String(next));
-  ensureAwake(function () {
-    tessie('POST', '/command/set_charge_limit?percent=' + next, function (err, data) {
-      if (err) { sendError(err); return; }
-      if (data && data.result === false) { sendError('Command rejected'); return; }
-      sendToWatch({ STATUS: 'Limit ' + next + '%' });
-      setTimeout(function () {
-        refreshAfterCommand(function (s) {
-          return s.charge_state && s.charge_state.charge_limit_soc === next;
-        }, REFRESH_MAX_READS);
-      }, REFRESH_FIRST_MS);
-    });
+  postCommandWithWakeRetry('/command/set_charge_limit?percent=' + next, true, function (data) {
+    if (data && data.result === false) { sendError('Command rejected'); return; }
+    sendToWatch({ STATUS: 'Limit ' + next + '%' });
+    setTimeout(function () {
+      refreshAfterCommand(function (s) {
+        return s.charge_state && s.charge_state.charge_limit_soc === next;
+      }, REFRESH_MAX_READS);
+    }, REFRESH_FIRST_MS);
   });
 }
 
@@ -452,12 +548,10 @@ function setChargeLimit(deltaPct) {
 // new power state (and the Wake row drops off the controls menu).
 function wakeVehicle() {
   sendToWatch({ STATUS: 'Waking…' });
-  tessie('POST', '/wake', function (err, wd) {
-    if (err) { sendError(err); return; }
-    if (wd && wd.result === false) { sendError('Wake timed out'); return; }
+  wakeWithRetry(function () {
     sendToWatch({ STATUS: 'Awake' });
     refreshState();
-  }, 95000);
+  }, sendError, 1);
 }
 
 function parseVoiceCommand(text, cfg) {
@@ -792,6 +886,7 @@ if (typeof module !== 'undefined' && module.exports) {
     parseBtnSetting: parseBtnSetting,
     getConfig: getConfig,
     tessie: tessie,
+    isTransientError: isTransientError,
     refreshState: refreshState,
     doCommand: doCommand,
     setTemperature: setTemperature,
