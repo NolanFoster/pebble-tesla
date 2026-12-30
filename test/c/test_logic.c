@@ -691,6 +691,17 @@ void test_button_slot_safety_guard(void) {
   TEST_ASSERT_TRUE(button_slot_requires_hold(BTN_LOCK,  &s, true,  SAFETY_CONFIRM_UNLOCK));
   TEST_ASSERT_FALSE(button_slot_requires_hold(BTN_LOCK, &s, true,  0));
 
+  // Default flags guard both side-button slots for all car actions, skip harmless ones,
+  // and keep More Controls Trunk unguarded.
+  TEST_ASSERT_TRUE( button_slot_requires_hold(BTN_LOCK,         &s, true,  SAFETY_DEFAULT));
+  TEST_ASSERT_TRUE( button_slot_requires_hold(BTN_CLIMATE,      &s, false, SAFETY_DEFAULT));
+  TEST_ASSERT_TRUE( button_slot_requires_hold(BTN_TRUNK,        &s, true,  SAFETY_DEFAULT));
+  TEST_ASSERT_TRUE( button_slot_requires_hold(BTN_TRUNK,        &s, false, SAFETY_DEFAULT));
+  TEST_ASSERT_FALSE(button_slot_requires_hold(BTN_REFRESH,      &s, true,  SAFETY_DEFAULT));
+  TEST_ASSERT_FALSE(button_slot_requires_hold(BTN_TEMP_STEPPER, &s, false, SAFETY_DEFAULT));
+  TEST_ASSERT_FALSE(button_slot_requires_hold(BTN_VOICE,        &s, true,  SAFETY_DEFAULT));
+  TEST_ASSERT_FALSE(cmd_requires_hold(CMD_TRUNK, SAFETY_DEFAULT));
+
   // Slot guard protects locking too when unlocked
   s.locked = false;
   TEST_ASSERT_FALSE(button_slot_requires_hold(BTN_LOCK, &s, true, SAFETY_CONFIRM_UNLOCK));

@@ -58,8 +58,8 @@ function getConfig() {
     showClock: localStorage.getItem('show_clock') !== '0', // default on (absent → shown)
     confirmFrunk: localStorage.getItem('confirm_frunk') !== '0', // default on (Model 3/Y can't close remotely)
     confirmUnlock: localStorage.getItem('confirm_unlock') === '1', // default off
-    confirmTopBtn: localStorage.getItem('confirm_top_btn') === '1', // default off
-    confirmBotBtn: localStorage.getItem('confirm_bot_btn') === '1', // default off
+    confirmTopBtn: localStorage.getItem('confirm_top_btn') !== '0', // default on
+    confirmBotBtn: localStorage.getItem('confirm_bot_btn') !== '0', // default on
     quickAction: Math.max(0, Math.min(4, parseInt(localStorage.getItem('quick_action') || '0', 10) || 0)),
     topBtn: parseBtnSetting(localStorage.getItem('top_btn'), 0),
     botBtn: parseBtnSetting(localStorage.getItem('bot_btn'), 1),
@@ -691,8 +691,8 @@ Pebble.addEventListener('webviewclosed', function (e) {
   localStorage.setItem('show_clock', cfg.showClock ? '1' : '0');
   localStorage.setItem('confirm_frunk', cfg.confirmFrunk === false ? '0' : '1');
   localStorage.setItem('confirm_unlock', cfg.confirmUnlock ? '1' : '0');
-  localStorage.setItem('confirm_top_btn', cfg.confirmTopBtn ? '1' : '0');
-  localStorage.setItem('confirm_bot_btn', cfg.confirmBotBtn ? '1' : '0');
+  localStorage.setItem('confirm_top_btn', cfg.confirmTopBtn === false ? '0' : '1');
+  localStorage.setItem('confirm_bot_btn', cfg.confirmBotBtn === false ? '0' : '1');
   var qa = parseInt(cfg.quickAction, 10);
   if (isNaN(qa)) qa = 0;
   localStorage.setItem('quick_action', String(Math.max(0, Math.min(4, qa))));
@@ -741,8 +741,8 @@ function buildConfigHtml(cfg) {
   var hasToken = cfg.token ? 'true' : 'false';
   var confirmFrunk = cfg.confirmFrunk !== false;
   var confirmUnlock = !!cfg.confirmUnlock;
-  var confirmTopBtn = !!cfg.confirmTopBtn;
-  var confirmBotBtn = !!cfg.confirmBotBtn;
+  var confirmTopBtn = cfg.confirmTopBtn !== false;
+  var confirmBotBtn = cfg.confirmBotBtn !== false;
   var quickAction = Math.max(0, Math.min(4, parseInt(cfg.quickAction, 10) || 0));
   var topBtn = parseBtnSetting(cfg.topBtn, 0);
   var botBtn = parseBtnSetting(cfg.botBtn, 1);

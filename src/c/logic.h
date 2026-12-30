@@ -115,7 +115,7 @@ TempTouchZone hit_test_temp_window(int x, int y, int w, int h, int ab_w);
 #define SAFETY_CONFIRM_UNLOCK  (1 << 1)
 #define SAFETY_CONFIRM_TOP_BTN (1 << 2)
 #define SAFETY_CONFIRM_BOT_BTN (1 << 3)
-#define SAFETY_DEFAULT         SAFETY_CONFIRM_FRUNK
+#define SAFETY_DEFAULT         (SAFETY_CONFIRM_FRUNK | SAFETY_CONFIRM_TOP_BTN | SAFETY_CONFIRM_BOT_BTN)
 
 // Rich vehicle status bitmask from /state (sent phone->watch as EXTRA_FLAGS).
 #define EXTRA_SENTRY_ON   (1 << 0)
