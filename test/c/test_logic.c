@@ -591,18 +591,24 @@ void test_button_action_helpers(void) {
   TEST_ASSERT_EQUAL_INT(ICON_KIND_FRUNK,       button_action_icon(BTN_FRUNK, &s));
   TEST_ASSERT_EQUAL_INT(ICON_KIND_CHARGE,      button_action_icon(BTN_CHARGE_PORT, &s));
   TEST_ASSERT_EQUAL_INT(ICON_KIND_REFRESH,     button_action_icon(BTN_REFRESH, &s));
-  TEST_ASSERT_EQUAL_INT(ICON_KIND_NONE,        button_action_icon(BTN_SENTRY, &s));
+  TEST_ASSERT_EQUAL_INT(ICON_KIND_SENTRY,      button_action_icon(BTN_SENTRY, &s));
+  TEST_ASSERT_EQUAL_INT(ICON_KIND_DEFROST,     button_action_icon(BTN_DEFROST, &s));
+  TEST_ASSERT_EQUAL_INT(ICON_KIND_WINDOWS,     button_action_icon(BTN_WINDOWS, &s));
+  TEST_ASSERT_EQUAL_INT(ICON_KIND_FLASH,       button_action_icon(BTN_FLASH, &s));
+  TEST_ASSERT_EQUAL_INT(ICON_KIND_HONK,        button_action_icon(BTN_HONK, &s));
+  TEST_ASSERT_EQUAL_INT(ICON_KIND_VOICE,       button_action_icon(BTN_VOICE, &s));
+  TEST_ASSERT_EQUAL_INT(ICON_KIND_NONE,        button_action_icon(BTN_TEMP_STEPPER, &s));
   TEST_ASSERT_NULL(button_action_badge(BTN_LOCK, &s));
   TEST_ASSERT_NULL(button_action_badge(BTN_TRUNK, &s));
 
-  // State-aware badges & toasts
-  TEST_ASSERT_EQUAL_STRING("SEN", button_action_badge(BTN_SENTRY, &s));
-  TEST_ASSERT_EQUAL_STRING("DEF", button_action_badge(BTN_DEFROST, &s));
-  TEST_ASSERT_EQUAL_STRING("VNT", button_action_badge(BTN_WINDOWS, &s));
+  // Only BTN_TEMP_STEPPER uses a text badge; all other actions have bitmaps
+  TEST_ASSERT_NULL(button_action_badge(BTN_SENTRY, &s));
+  TEST_ASSERT_NULL(button_action_badge(BTN_DEFROST, &s));
+  TEST_ASSERT_NULL(button_action_badge(BTN_WINDOWS, &s));
   TEST_ASSERT_EQUAL_STRING("TMP", button_action_badge(BTN_TEMP_STEPPER, &s));
-  TEST_ASSERT_EQUAL_STRING("FLS", button_action_badge(BTN_FLASH, &s));
-  TEST_ASSERT_EQUAL_STRING("HNK", button_action_badge(BTN_HONK, &s));
-  TEST_ASSERT_EQUAL_STRING("MIC", button_action_badge(BTN_VOICE, &s));
+  TEST_ASSERT_NULL(button_action_badge(BTN_FLASH, &s));
+  TEST_ASSERT_NULL(button_action_badge(BTN_HONK, &s));
+  TEST_ASSERT_NULL(button_action_badge(BTN_VOICE, &s));
 
   TEST_ASSERT_EQUAL_INT(CMD_UNLOCK,       button_action_cmd(BTN_LOCK, &s));
   TEST_ASSERT_EQUAL_INT(CMD_CLIMATE_ON,   button_action_cmd(BTN_CLIMATE, &s));
@@ -628,9 +634,9 @@ void test_button_action_helpers(void) {
   s.locked = false;
   s.climate_on = true;
   s.extra_flags = EXTRA_SENTRY_ON | EXTRA_DEFROST_ON | EXTRA_WINDOW_OPEN;
-  TEST_ASSERT_EQUAL_STRING("SEN*", button_action_badge(BTN_SENTRY, &s));
-  TEST_ASSERT_EQUAL_STRING("DEF*", button_action_badge(BTN_DEFROST, &s));
-  TEST_ASSERT_EQUAL_STRING("CLS",  button_action_badge(BTN_WINDOWS, &s));
+  TEST_ASSERT_NULL(button_action_badge(BTN_SENTRY, &s));
+  TEST_ASSERT_NULL(button_action_badge(BTN_DEFROST, &s));
+  TEST_ASSERT_NULL(button_action_badge(BTN_WINDOWS, &s));
   TEST_ASSERT_EQUAL_INT(CMD_LOCK,          button_action_cmd(BTN_LOCK, &s));
   TEST_ASSERT_EQUAL_INT(CMD_CLIMATE_OFF,   button_action_cmd(BTN_CLIMATE, &s));
   TEST_ASSERT_EQUAL_INT(CMD_SENTRY_OFF,    button_action_cmd(BTN_SENTRY, &s));

@@ -81,8 +81,12 @@ static GBitmap        *s_icon_climate_on_d, *s_icon_climate_off_d;
 // row when the car theme makes that row's background light.
 static GBitmap        *s_icon_temp_up, *s_icon_temp_down, *s_icon_frunk;
 static GBitmap        *s_icon_trunk, *s_icon_charge, *s_icon_refresh;
+static GBitmap        *s_icon_sentry, *s_icon_defrost, *s_icon_windows;
+static GBitmap        *s_icon_flash, *s_icon_honk, *s_icon_voice;
 static GBitmap        *s_icon_temp_up_d, *s_icon_temp_down_d, *s_icon_frunk_d;
 static GBitmap        *s_icon_trunk_d, *s_icon_charge_d, *s_icon_refresh_d;
+static GBitmap        *s_icon_sentry_d, *s_icon_defrost_d, *s_icon_windows_d;
+static GBitmap        *s_icon_flash_d, *s_icon_honk_d, *s_icon_voice_d;
 
 static Window      *s_controls_window;   // "More Controls" sub-window (select button)
 static MenuLayer   *s_controls_menu;
@@ -949,6 +953,12 @@ static GBitmap *bitmap_for_icon_kind(IconKind k, bool dark) {
     case ICON_KIND_FRUNK:       return dark ? s_icon_frunk_d       : s_icon_frunk;
     case ICON_KIND_CHARGE:      return dark ? s_icon_charge_d      : s_icon_charge;
     case ICON_KIND_REFRESH:     return dark ? s_icon_refresh_d     : s_icon_refresh;
+    case ICON_KIND_SENTRY:      return dark ? s_icon_sentry_d      : s_icon_sentry;
+    case ICON_KIND_DEFROST:     return dark ? s_icon_defrost_d     : s_icon_defrost;
+    case ICON_KIND_WINDOWS:     return dark ? s_icon_windows_d     : s_icon_windows;
+    case ICON_KIND_FLASH:       return dark ? s_icon_flash_d       : s_icon_flash;
+    case ICON_KIND_HONK:        return dark ? s_icon_honk_d        : s_icon_honk;
+    case ICON_KIND_VOICE:       return dark ? s_icon_voice_d       : s_icon_voice;
     case ICON_KIND_NONE:
     default:                    return NULL;
   }
@@ -1427,12 +1437,12 @@ static GBitmap *mc_icon(ControlsRow row, bool dark) {
     case CTRL_ROW_LIMIT_DOWN:  return NULL;
     case CTRL_ROW_REFRESH:     return dark ? s_icon_refresh_d   : s_icon_refresh;
     case CTRL_ROW_SET_TEMP:    return dark ? s_icon_climate_on_d: s_icon_climate_on;
-    case CTRL_ROW_SENTRY:      return dark ? s_icon_locked_d    : s_icon_locked;
-    case CTRL_ROW_DEFROST:     return dark ? s_icon_climate_on_d: s_icon_climate_on;
-    case CTRL_ROW_WINDOWS:     return NULL;
-    case CTRL_ROW_FLASH:       return NULL;
-    case CTRL_ROW_HONK:        return NULL;
-    case CTRL_ROW_VOICE:       return NULL;
+    case CTRL_ROW_SENTRY:      return dark ? s_icon_sentry_d    : s_icon_sentry;
+    case CTRL_ROW_DEFROST:     return dark ? s_icon_defrost_d   : s_icon_defrost;
+    case CTRL_ROW_WINDOWS:     return dark ? s_icon_windows_d   : s_icon_windows;
+    case CTRL_ROW_FLASH:       return dark ? s_icon_flash_d     : s_icon_flash;
+    case CTRL_ROW_HONK:        return dark ? s_icon_honk_d      : s_icon_honk;
+    case CTRL_ROW_VOICE:       return dark ? s_icon_voice_d     : s_icon_voice;
   }
   return NULL;
 }
@@ -2048,12 +2058,24 @@ static void load_icons(void) {
   s_icon_trunk       = gbitmap_create_with_resource(RESOURCE_ID_ICON_TRUNK);
   s_icon_charge      = gbitmap_create_with_resource(RESOURCE_ID_ICON_CHARGE);
   s_icon_refresh     = gbitmap_create_with_resource(RESOURCE_ID_ICON_REFRESH);
+  s_icon_sentry      = gbitmap_create_with_resource(RESOURCE_ID_ICON_SENTRY);
+  s_icon_defrost     = gbitmap_create_with_resource(RESOURCE_ID_ICON_DEFROST);
+  s_icon_windows     = gbitmap_create_with_resource(RESOURCE_ID_ICON_WINDOWS);
+  s_icon_flash       = gbitmap_create_with_resource(RESOURCE_ID_ICON_FLASH);
+  s_icon_honk        = gbitmap_create_with_resource(RESOURCE_ID_ICON_HONK);
+  s_icon_voice       = gbitmap_create_with_resource(RESOURCE_ID_ICON_VOICE);
   s_icon_temp_up_d   = gbitmap_create_with_resource(RESOURCE_ID_ICON_TEMP_UP_DARK);
   s_icon_temp_down_d = gbitmap_create_with_resource(RESOURCE_ID_ICON_TEMP_DOWN_DARK);
   s_icon_frunk_d     = gbitmap_create_with_resource(RESOURCE_ID_ICON_FRUNK_DARK);
   s_icon_trunk_d     = gbitmap_create_with_resource(RESOURCE_ID_ICON_TRUNK_DARK);
   s_icon_charge_d    = gbitmap_create_with_resource(RESOURCE_ID_ICON_CHARGE_DARK);
   s_icon_refresh_d   = gbitmap_create_with_resource(RESOURCE_ID_ICON_REFRESH_DARK);
+  s_icon_sentry_d    = gbitmap_create_with_resource(RESOURCE_ID_ICON_SENTRY_DARK);
+  s_icon_defrost_d   = gbitmap_create_with_resource(RESOURCE_ID_ICON_DEFROST_DARK);
+  s_icon_windows_d   = gbitmap_create_with_resource(RESOURCE_ID_ICON_WINDOWS_DARK);
+  s_icon_flash_d     = gbitmap_create_with_resource(RESOURCE_ID_ICON_FLASH_DARK);
+  s_icon_honk_d      = gbitmap_create_with_resource(RESOURCE_ID_ICON_HONK_DARK);
+  s_icon_voice_d     = gbitmap_create_with_resource(RESOURCE_ID_ICON_VOICE_DARK);
 }
 
 static void unload_icons(void) {
@@ -2073,12 +2095,24 @@ static void unload_icons(void) {
   gbitmap_destroy(s_icon_trunk);       s_icon_trunk = NULL;
   gbitmap_destroy(s_icon_charge);      s_icon_charge = NULL;
   gbitmap_destroy(s_icon_refresh);     s_icon_refresh = NULL;
+  gbitmap_destroy(s_icon_sentry);      s_icon_sentry = NULL;
+  gbitmap_destroy(s_icon_defrost);     s_icon_defrost = NULL;
+  gbitmap_destroy(s_icon_windows);     s_icon_windows = NULL;
+  gbitmap_destroy(s_icon_flash);       s_icon_flash = NULL;
+  gbitmap_destroy(s_icon_honk);        s_icon_honk = NULL;
+  gbitmap_destroy(s_icon_voice);       s_icon_voice = NULL;
   gbitmap_destroy(s_icon_temp_up_d);   s_icon_temp_up_d = NULL;
   gbitmap_destroy(s_icon_temp_down_d); s_icon_temp_down_d = NULL;
   gbitmap_destroy(s_icon_frunk_d);     s_icon_frunk_d = NULL;
   gbitmap_destroy(s_icon_trunk_d);     s_icon_trunk_d = NULL;
   gbitmap_destroy(s_icon_charge_d);    s_icon_charge_d = NULL;
   gbitmap_destroy(s_icon_refresh_d);   s_icon_refresh_d = NULL;
+  gbitmap_destroy(s_icon_sentry_d);    s_icon_sentry_d = NULL;
+  gbitmap_destroy(s_icon_defrost_d);   s_icon_defrost_d = NULL;
+  gbitmap_destroy(s_icon_windows_d);   s_icon_windows_d = NULL;
+  gbitmap_destroy(s_icon_flash_d);     s_icon_flash_d = NULL;
+  gbitmap_destroy(s_icon_honk_d);      s_icon_honk_d = NULL;
+  gbitmap_destroy(s_icon_voice_d);     s_icon_voice_d = NULL;
 }
 
 static void main_window_load(Window *w) {

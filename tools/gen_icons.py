@@ -1,44 +1,30 @@
 #!/usr/bin/env python3
-"""Generate the action-bar icon PNGs for the Tesla Control watchapp.
+"""Generate the Style A ("Tesla Automotive") icon PNGs for Tesla Control.
 
-Icons are white foreground on a transparent background. Everything is drawn
-inside a SAFE content box that leaves a margin on all sides, then supersampled
-and downscaled once to the output footprint for smooth edges. The glyphs are
-drawn on a 25px design grid and emitted at a per-icon footprint: the action-bar
-glyphs at OUT_AB (larger, since the custom action bar in main.c sets its own
-column width) and the controls-menu glyphs at OUT_MENU. Run from the repo root:
+Every watch icon is emitted on a unified 24x24 px grid with a 2 px safe margin,
+16x supersampled, and hard-thresholded to binary alpha so edges render razor-sharp
+on both 64-color (basalt/chalk/emery/gabbro) and 1-bit monochrome (diorite/flint)
+Pebble displays. Each icon is emitted in both white (<stem>.png) and black
+(<stem>_black.png) polarities so the UI keeps contrast on light car-color themes
+and highlighted monochrome menu rows.
 
-    python3 tools/gen_icons.py
-
-This regenerates resources/images/*.png. Keeping the generator in-tree means
-the icons are reproducible and easy to tweak without a binary asset editor.
+Run from the repo root:
+    uv run --with Pillow python3 tools/gen_icons.py
 """
 
 import math
 import os
-
 from PIL import Image, ImageDraw
 
-ICON = 25                          # design grid (drawing coordinates)
-OUT_MENU = 18                      # output footprint (px) for controls-menu glyphs
-OUT_AB   = 24                      # output footprint (px) for action-bar glyphs;
-                                   # larger because the custom action bar draws
-                                   # them itself (no SDK clip) in a wider column.
-MARGIN = 2                         # keep glyphs this far from every edge.
-SS = 12                            # supersample factor for smooth curves
-B = ICON * SS                      # big working-canvas size
+ICON = 24
+SS = 16
+B = ICON * SS
 WHITE = (255, 255, 255, 255)
 CLEAR = (0, 0, 0, 0)
 OUT_DIR = os.path.join(os.path.dirname(__file__), "..", "resources", "images")
 
-# Safe drawing region in design-grid px: [MARGIN, ICON - MARGIN].
-LO, HI = MARGIN, ICON - MARGIN     # 2 .. 23
-CX = CY = ICON / 2                 # center (12.5)
-RMAX = (ICON / 2) - MARGIN         # max radius from center that stays in bounds (10.5)
-
 
 def s(v):
-    """Scale an output-px coordinate to the big working canvas."""
     return v * SS
 
 
@@ -47,203 +33,312 @@ def new_big():
     return img, ImageDraw.Draw(img)
 
 
-def finish(img, out):
-    return img.resize((out, out), Image.LANCZOS)
-
-
-def save(img, name):
-    os.makedirs(OUT_DIR, exist_ok=True)
-    img.save(os.path.join(OUT_DIR, name))
+def finish_crisp(img, out=ICON, thresh=122):
+    """Downscale with LANCZOS then hard-threshold alpha for crisp Pebble pixels."""
+    sm = img.resize((out, out), Image.LANCZOS)
+    px = sm.load()
+    w, h = sm.size
+    for y in range(h):
+        for x in range(w):
+            _, _, _, a = px[x, y]
+            px[x, y] = (255, 255, 255, 255) if a >= thresh else (0, 0, 0, 0)
+    return sm
 
 
 def darken(img):
-    """Recolor a white-on-transparent glyph to black, preserving its alpha.
-
-    The watchapp themes the action bar / menu highlight to the car's paint
-    color; on light themes (white / silver cars) the default white glyphs would
-    vanish, so a black-glyph copy of every icon is emitted alongside the white
-    one and selected at runtime by luminance (see s_dark_fg in main.c)."""
-    img = img.copy()
-    px = img.load()
+    out = Image.new("RGBA", img.size, CLEAR)
+    px_s = img.load()
+    px_d = out.load()
     w, h = img.size
     for y in range(h):
         for x in range(w):
-            r, g, b, a = px[x, y]
-            px[x, y] = (0, 0, 0, a)
-    return img
+            _, _, _, a = px_s[x, y]
+            px_d[x, y] = (0, 0, 0, a)
+    return out
 
 
 def save_both(img, stem):
-    """Save the white glyph as <stem>.png and its black variant as <stem>_black.png."""
-    save(img, stem + ".png")
-    save(darken(img), stem + "_black.png")
+    os.makedirs(OUT_DIR, exist_ok=True)
+    img.save(os.path.join(OUT_DIR, stem + ".png"))
+    darken(img).save(os.path.join(OUT_DIR, stem + "_black.png"))
 
 
-def padlock(locked, out):
-    """Padlock: body + shackle. Shackle lifts/detaches on one side when unlocked.
-
-    Everything is laid out relative to CX so the glyph grows with the safe box
-    instead of sitting in a fixed (and narrow) pixel rectangle.
-    """
-    img, d = new_big()
-    body_hw = RMAX - 2.5       # body half-width: wide, just inside the safe box
-    body_top = CY - 0.5        # body occupies the lower half
-    sh_hw = body_hw - 3.0      # shackle is narrower than the body
-    w = int(2.6 * SS)          # shackle stroke
-    # Body (a wide rounded block filling most of the safe width)
-    d.rounded_rectangle((s(CX - body_hw), s(body_top), s(CX + body_hw), s(HI)),
-                        radius=s(3), fill=WHITE)
-    # Keyhole punched out of the white body (circle + tapered slot)
-    kc = body_top + 3.6
-    d.ellipse((s(CX - 2.4), s(kc - 2.3), s(CX + 2.4), s(kc + 2.3)), fill=CLEAR)
-    d.polygon([(s(CX - 0.9), s(kc)), (s(CX - 1.9), s(HI - 1.5)),
-               (s(CX + 1.9), s(HI - 1.5)), (s(CX + 0.9), s(kc))], fill=CLEAR)
-    if locked:
-        # Closed arch seated on the body, both legs down.
-        d.arc((s(CX - sh_hw), s(LO + 1), s(CX + sh_hw), s(body_top + 2)),
-              start=180, end=360, fill=WHITE, width=w)
-        d.line((s(CX - sh_hw), s(CY - 4), s(CX - sh_hw), s(body_top + 0.5)), fill=WHITE, width=w)
-        d.line((s(CX + sh_hw), s(CY - 4), s(CX + sh_hw), s(body_top + 0.5)), fill=WHITE, width=w)
-    else:
-        # Open: shackle rotated, right leg lifted clear of the body.
-        d.arc((s(CX - sh_hw - 0.5), s(LO), s(CX + sh_hw - 0.5), s(body_top + 1)),
-              start=170, end=350, fill=WHITE, width=w)
-        d.line((s(CX - sh_hw - 0.5), s(CY - 5), s(CX - sh_hw - 0.5), s(body_top + 0.5)),
-               fill=WHITE, width=w)                                  # left leg seated
-        d.line((s(CX + sh_hw - 0.5), s(CY - 5), s(CX + sh_hw - 0.5), s(CY - 2.5)),
-               fill=WHITE, width=w)                                  # right leg lifted
-    return finish(img, out)
+def stroke_arc(d, cx, cy, r, start_deg, end_deg, width, color=WHITE, steps=96):
+    pts = []
+    for i in range(steps + 1):
+        t = i / steps
+        ang = math.radians(start_deg + (end_deg - start_deg) * t)
+        pts.append((s(cx + r * math.cos(ang)), s(cy + r * math.sin(ang))))
+    w = int(round(s(width)))
+    d.line(pts, fill=color, width=w, joint="curve")
+    hr = s(width / 2.0)
+    for px, py in (pts[0], pts[-1]):
+        d.ellipse((px - hr, py - hr, px + hr, py + hr), fill=color)
 
 
-def gear(out):
-    """Settings gear: toothed ring + hollow center, all within the safe box."""
-    img, d = new_big()
-    r_tooth = RMAX            # tip of teeth (9.5) — just touches the safe edge
-    r_body = RMAX - 2.5       # outer body ring
-    r_hole = 3.2              # hollow center
-    for i in range(8):
-        a = math.radians(i * 45)
-        x0, y0 = CX + math.cos(a) * (r_body - 1), CY + math.sin(a) * (r_body - 1)
-        x1, y1 = CX + math.cos(a) * r_tooth, CY + math.sin(a) * r_tooth
-        d.line((s(x0), s(y0), s(x1), s(y1)), fill=WHITE, width=int(3.4 * SS))
-    d.ellipse((s(CX - r_body), s(CY - r_body), s(CX + r_body), s(CY + r_body)), fill=WHITE)
-    d.ellipse((s(CX - r_hole), s(CY - r_hole), s(CX + r_hole), s(CY + r_hole)), fill=CLEAR)
-    return finish(img, out)
+def stroke_poly(d, pts, width, color=WHITE, closed=False, caps=True):
+    sp = [(s(x), s(y)) for x, y in pts]
+    if closed:
+        sp.append(sp[0])
+    w = int(round(s(width)))
+    d.line(sp, fill=color, width=w, joint="curve")
+    hr = s(width / 2.0)
+    if caps:
+        for px, py in sp:
+            d.ellipse((px - hr, py - hr, px + hr, py + hr), fill=color)
 
 
-def fan(on, out):
-    """Climate fan: three teardrop blades swept around a hub. 'off' adds a slash."""
-    img, _ = new_big()
-    blade_len = RMAX           # blade tip reaches the safe edge (9.5 from center)
-    half_w = 4.0               # blade half-width at the rim
-    for i in range(3):
-        layer = Image.new("RGBA", (B, B), CLEAR)
-        ld = ImageDraw.Draw(layer)
-        # Teardrop: wide at the rim (top), narrowing toward the hub.
-        ld.ellipse((s(CX - half_w), s(CY - blade_len),
-                    s(CX + half_w), s(CY - 0.5)), fill=WHITE)
-        layer = layer.rotate(i * 120, center=(B / 2, B / 2), resample=Image.BICUBIC)
-        img = Image.alpha_composite(img, layer)
+def draw_tangent_arrowhead(d, cx, cy, r, tip_deg, clockwise, length, half_w, color=WHITE):
+    a = math.radians(tip_deg)
+    tx, ty = cx + r * math.cos(a), cy + r * math.sin(a)
+    dx, dy = (-math.sin(a), math.cos(a)) if clockwise else (math.sin(a), -math.cos(a))
+    nx, ny = math.cos(a), math.sin(a)
+    tip = (tx + dx * length * 0.55, ty + dy * length * 0.55)
+    base_c = (tx - dx * length * 0.45, ty - dy * length * 0.45)
+    p1 = (base_c[0] + nx * half_w, base_c[1] + ny * half_w)
+    p2 = (base_c[0] - nx * half_w, base_c[1] - ny * half_w)
+    d.polygon([(s(p[0]), s(p[1])) for p in (tip, p1, p2)], fill=color)
+
+
+def draw_swept_blade(cx, cy, angle_deg, r_inner, r_outer, width_tip, width_mid, sweep_deg, fill=WHITE):
+    layer = Image.new("RGBA", (B, B), CLEAR)
+    d = ImageDraw.Draw(layer)
+    steps = 18
+    left_edge, right_edge = [], []
+    for i in range(steps + 1):
+        t = i / steps
+        r = r_inner + (r_outer - r_inner) * t
+        ang = math.radians(angle_deg + sweep_deg * (t ** 1.15))
+        if t < 0.72:
+            hw = (width_mid * 0.42) + (width_mid - width_mid * 0.42) * math.sin((t / 0.72) * (math.pi / 2))
+        else:
+            u = (t - 0.72) / 0.28
+            hw = width_tip * math.sqrt(max(0.0, 1.0 - u * u))
+        nx, ny = -math.sin(ang), math.cos(ang)
+        px, py = cx + r * math.cos(ang), cy + r * math.sin(ang)
+        left_edge.append((s(px + nx * hw), s(py + ny * hw)))
+        right_edge.append((s(px - nx * hw), s(py - ny * hw)))
+    d.polygon(left_edge + list(reversed(right_edge)), fill=fill)
+    return layer
+
+
+def apply_diagonal_slash(img, width=2.1, gap=1.2):
     d = ImageDraw.Draw(img)
-    d.ellipse((s(CX - 3), s(CY - 3), s(CX + 3), s(CY + 3)), fill=WHITE)   # hub
-    d.ellipse((s(CX - 1), s(CY - 1), s(CX + 1), s(CY + 1)), fill=CLEAR)
-    res = finish(img, out)
-    if not on:
-        # Diagonal slash: clear cut with a thin white outline so it reads
-        # anywhere. Drawn in output-px space, so scale the design coords by kout.
-        kout = out / ICON
-        d2 = ImageDraw.Draw(res)
-        p = ((LO + 1) * kout, (HI - 1) * kout, (HI - 1) * kout, (LO + 1) * kout)
-        d2.line(p, fill=CLEAR, width=round(5 * kout))
-        d2.line(p, fill=WHITE, width=round(2 * kout))
-    return res
+    p1, p2 = (s(4.2), s(19.8)), (s(19.8), s(4.2))
+    gw = int(round(s(width + gap * 2)))
+    lw = int(round(s(width)))
+    d.line([p1, p2], fill=CLEAR, width=gw)
+    hr_g = s((width + gap * 2) / 2.0)
+    for px, py in (p1, p2):
+        d.ellipse((px - hr_g, py - hr_g, px + hr_g, py + hr_g), fill=CLEAR)
+    d.line([p1, p2], fill=WHITE, width=lw)
+    hr = s(width / 2.0)
+    for px, py in (p1, p2):
+        d.ellipse((px - hr, py - hr, px + hr, py + hr), fill=WHITE)
+    return img
 
 
-def thermometer(up, out):
-    """Thermometer (tube + bulb) with an up/down arrow for the temp ± rows."""
+def padlock(locked):
     img, d = new_big()
-    tx = 9.0                                   # tube on the left
-    w = 3.0
-    d.rounded_rectangle((s(tx - w / 2), s(LO + 1), s(tx + w / 2), s(17)),
-                        radius=s(w / 2), fill=WHITE)
-    br = 3.3                                    # bulb
-    d.ellipse((s(tx - br), s(17 - br + 1), s(tx + br), s(17 + br + 1)), fill=WHITE)
-    ax = 17                                     # arrow on the right
-    aw = int(2.0 * SS)
-    if up:
-        d.line((s(ax), s(HI), s(ax), s(LO + 2)), fill=WHITE, width=aw)
-        d.polygon([(s(ax), s(LO - 1)), (s(ax - 3), s(LO + 4)), (s(ax + 3), s(LO + 4))], fill=WHITE)
+    if locked:
+        stroke_arc(d, 12, 8.8, 4.4, 180, 360, 2.2)
+        stroke_poly(d, [(7.6, 8.8), (7.6, 12.2)], 2.2)
+        stroke_poly(d, [(16.4, 8.8), (16.4, 12.2)], 2.2)
     else:
-        d.line((s(ax), s(LO + 1), s(ax), s(HI - 1)), fill=WHITE, width=aw)
-        d.polygon([(s(ax), s(HI + 1)), (s(ax - 3), s(HI - 4)), (s(ax + 3), s(HI - 4))], fill=WHITE)
-    return finish(img, out)
+        stroke_arc(d, 9.8, 7.6, 4.2, 180, 360, 2.2)
+        stroke_poly(d, [(5.6, 7.6), (5.6, 11.4)], 2.2)
+        stroke_poly(d, [(14.0, 7.6), (14.0, 8.8)], 2.2)
+    d.rounded_rectangle((s(4.6), s(10.6), s(19.4), s(21.4)), radius=s(2.4), fill=WHITE)
+    d.ellipse((s(10.3), s(13.3), s(13.7), s(16.7)), fill=CLEAR)
+    d.polygon([(s(11.1), s(15.6)), (s(12.9), s(15.6)), (s(12.5), s(19.0)), (s(11.5), s(19.0))], fill=CLEAR)
+    return finish_crisp(img)
 
 
-def car(front, out):
-    """Car side profile; the front (frunk) or rear (trunk) lid is raised open.
-
-    A proper silhouette — lower body + sloped cabin/roofline + two wheels — so
-    the glyph reads as a car rather than a slab, with one end's lid lifted to
-    show which compartment opens (front = frunk, rear = trunk).
-    """
+def settings():
     img, d = new_big()
-    # Wheels first, sitting on the baseline just inside the safe box.
-    wr = 2.4
-    wy = 19.0
-    for wx in (8.0, 17.0):
-        d.ellipse((s(wx - wr), s(wy - wr), s(wx + wr), s(wy + wr)), fill=WHITE)
-    # Body + cabin as one filled silhouette (front at left, rear at right).
+    cx, cy = 12, 12
+    for i in range(6):
+        a = math.radians(i * 60 - 90)
+        nx, ny = -math.sin(a), math.cos(a)
+        r0, r1, w0, w1 = 6.2, 9.5, 2.4, 1.85
+        pts = [
+            (s(cx + r0 * math.cos(a) + nx * w0), s(cy + r0 * math.sin(a) + ny * w0)),
+            (s(cx + r1 * math.cos(a) + nx * w1), s(cy + r1 * math.sin(a) + ny * w1)),
+            (s(cx + r1 * math.cos(a) - nx * w1), s(cy + r1 * math.sin(a) - ny * w1)),
+            (s(cx + r0 * math.cos(a) - nx * w0), s(cy + r0 * math.sin(a) - ny * w0)),
+        ]
+        d.polygon(pts, fill=WHITE)
+    d.ellipse((s(cx - 7.3), s(cy - 7.3), s(cx + 7.3), s(cy + 7.3)), fill=WHITE)
+    d.ellipse((s(cx - 3.3), s(cy - 3.3), s(cx + 3.3), s(cy + 3.3)), fill=CLEAR)
+    return finish_crisp(img)
+
+
+def climate(on):
+    img, _ = new_big()
+    for i in range(3):
+        bl = draw_swept_blade(12, 12, -90 + i * 120, 2.2, 9.7, 2.8, 3.3, 44, WHITE)
+        img = Image.alpha_composite(img, bl)
+    d = ImageDraw.Draw(img)
+    d.ellipse((s(9.3), s(9.3), s(14.7), s(14.7)), fill=WHITE)
+    d.ellipse((s(10.8), s(10.8), s(13.2), s(13.2)), fill=CLEAR)
+    if not on:
+        apply_diagonal_slash(img, width=2.1, gap=1.2)
+    return finish_crisp(img)
+
+
+def thermometer(up):
+    img, d = new_big()
+    d.rounded_rectangle((s(5.8), s(3.0), s(9.2), s(16.0)), radius=s(1.7), fill=WHITE)
+    d.ellipse((s(3.8), s(13.6), s(11.2), s(21.0)), fill=WHITE)
+    d.rounded_rectangle((s(7.0), s(4.8), s(8.0), s(14.5)), radius=s(0.5), fill=CLEAR)
+    d.ellipse((s(5.9), s(15.7), s(9.1), s(18.9)), fill=CLEAR)
+    top_y = 6.2 if up else 11.4
+    d.rounded_rectangle((s(6.95), s(top_y), s(8.05), s(16.2)), radius=s(0.5), fill=WHITE)
+    d.ellipse((s(6.2), s(16.0), s(8.8), s(18.6)), fill=WHITE)
+    if up:
+        stroke_poly(d, [(13.5, 13.8), (17.2, 9.2), (20.9, 13.8)], 2.3)
+    else:
+        stroke_poly(d, [(13.5, 10.2), (17.2, 14.8), (20.9, 10.2)], 2.3)
+    return finish_crisp(img)
+
+
+def car_lid(front):
+    img, d = new_big()
+    y_off = 2.0
     body = [
-        (4.0, 18.0), (4.0, 13.5), (8.5, 13.5), (10.5, 9.5),
-        (15.5, 9.5), (17.5, 13.5), (21.0, 13.5), (21.0, 18.0),
+        (2.2, 16.0 + y_off),
+        (2.2, 13.6 + y_off),
+        (3.4, 12.2 + y_off),
+        (7.4, 11.8 + y_off),
+        (10.0, 8.6 + y_off),
+        (14.8, 8.6 + y_off),
+        (18.0, 11.8 + y_off),
+        (21.4, 12.3 + y_off),
+        (21.8, 13.8 + y_off),
+        (21.6, 16.0 + y_off),
     ]
     d.polygon([(s(x), s(y)) for x, y in body], fill=WHITE)
-    # Raised lid: a thick angled panel hinged at the cabin, lifting at one end.
-    lw = int(2.4 * SS)
+    win = [
+        (8.6, 11.9 + y_off), (10.5, 9.8 + y_off),
+        (14.4, 9.8 + y_off), (16.8, 11.9 + y_off),
+    ]
+    d.polygon([(s(x), s(y)) for x, y in win], fill=CLEAR)
+    for wx in (6.5, 17.5):
+        wy = 16.0 + y_off
+        d.ellipse((s(wx - 2.6), s(wy - 2.6), s(wx + 2.6), s(wy + 2.6)), fill=CLEAR)
+        d.ellipse((s(wx - 1.8), s(wy - 1.8), s(wx + 1.8), s(wy + 1.8)), fill=WHITE)
+        d.ellipse((s(wx - 0.7), s(wy - 0.7), s(wx + 0.7), s(wy + 0.7)), fill=CLEAR)
     if front:
-        d.line((s(8.5), s(13.5), s(4.0), s(7.0)), fill=WHITE, width=lw)
-    else:  # rear hatch
-        d.line((s(17.5), s(13.5), s(21.0), s(7.0)), fill=WHITE, width=lw)
-    return finish(img, out)
+        d.polygon([(s(2.0), s(11.6 + y_off)), (s(7.6), s(11.4 + y_off)),
+                   (s(7.6), s(12.2 + y_off)), (s(2.0), s(13.2 + y_off))], fill=CLEAR)
+        stroke_poly(d, [(7.2, 11.4 + y_off), (2.4, 7.2 + y_off)], 2.1)
+    else:
+        d.polygon([(s(17.8), s(11.5 + y_off)), (s(22.0), s(11.6 + y_off)),
+                   (s(22.0), s(13.2 + y_off)), (s(17.8), s(12.2 + y_off))], fill=CLEAR)
+        stroke_poly(d, [(17.6, 11.4 + y_off), (21.8, 7.2 + y_off)], 2.1)
+    return finish_crisp(img)
 
 
-def bolt(out):
-    """Charge port: a lightning bolt."""
+def charge():
     img, d = new_big()
-    pts = [(14, LO), (8, 13), (12, 13), (11, HI), (17, 10), (13, 10)]
+    pts = [
+        (13.8, 2.4), (6.0, 13.4), (11.6, 13.4),
+        (10.0, 21.6), (18.2, 10.4), (12.6, 10.4),
+    ]
     d.polygon([(s(x), s(y)) for x, y in pts], fill=WHITE)
-    return finish(img, out)
+    return finish_crisp(img)
 
 
-def refresh(out):
-    """Refresh: a ~300° circular arrow with an arrowhead at the open end."""
+def refresh():
     img, d = new_big()
-    r = RMAX - 1
-    bbox = (s(CX - r), s(CY - r), s(CX + r), s(CY + r))
-    d.arc(bbox, start=300, end=210, fill=WHITE, width=int(2.6 * SS))
-    ax = CX + r * math.cos(math.radians(300))
-    ay = CY + r * math.sin(math.radians(300))
-    d.polygon([(s(ax - 3), s(ay)), (s(ax + 3), s(ay)), (s(ax), s(ay - 4))], fill=WHITE)
-    return finish(img, out)
+    cx, cy, r = 12, 12.2, 7.2
+    stroke_arc(d, cx, cy, r, 40, 312, 2.3)
+    draw_tangent_arrowhead(d, cx, cy, r, 318, clockwise=True, length=6.0, half_w=3.8)
+    return finish_crisp(img)
+
+
+def sentry():
+    img, d = new_big()
+    d.ellipse((s(2.8), s(2.8), s(21.2), s(21.2)), fill=WHITE)
+    d.ellipse((s(6.2), s(6.2), s(17.8), s(17.8)), fill=CLEAR)
+    d.ellipse((s(8.6), s(8.6), s(15.4), s(15.4)), fill=WHITE)
+    d.ellipse((s(12.2), s(9.4), s(14.0), s(11.2)), fill=CLEAR)
+    return finish_crisp(img)
+
+
+def defrost():
+    img, d = new_big()
+    pts = [(2.6, 13.8), (5.8, 4.6), (18.2, 4.6), (21.4, 13.8)]
+    stroke_poly(d, pts, 2.0, closed=True)
+    for ax in (7.6, 12.0, 16.4):
+        d.line([(s(ax), s(12.2)), (s(ax), s(15.6))], fill=CLEAR, width=int(s(3.4)))
+        wave = [(ax, 21.0), (ax + 0.9, 18.2), (ax - 0.9, 15.0), (ax, 11.4)]
+        stroke_poly(d, wave, 1.65)
+        d.polygon([(s(ax), s(8.2)), (s(ax - 2.0), s(11.6)), (s(ax + 2.0), s(11.6))], fill=WHITE)
+    return finish_crisp(img)
+
+
+def windows():
+    img, d = new_big()
+    frame = [(4.0, 18.8), (4.0, 10.6), (11.2, 4.2), (20.0, 4.2), (20.0, 18.8)]
+    stroke_poly(d, frame, 2.1, closed=True)
+    stroke_poly(d, [(4.5, 13.0), (19.5, 13.0)], 1.9)
+    d.rectangle((s(4.0), s(14.0), s(20.0), s(19.0)), fill=WHITE)
+    stroke_poly(d, [(12.8, 6.8), (12.8, 10.6)], 1.8)
+    d.polygon([(s(12.8), s(12.2)), (s(10.4), s(9.5)), (s(15.2), s(9.5))], fill=WHITE)
+    return finish_crisp(img)
+
+
+def flash():
+    img, d = new_big()
+    d.pieslice((s(9.6), s(5.2), s(21.6), s(18.8)), start=270, end=90, fill=WHITE)
+    d.ellipse((s(12.2), s(5.2), s(18.2), s(18.8)), fill=WHITE)
+    d.rectangle((s(12.6), s(5.2), s(15.4), s(18.8)), fill=WHITE)
+    stroke_poly(d, [(12.2, 6.2), (12.2, 17.8)], 1.9)
+    stroke_poly(d, [(3.2, 8.2), (9.0, 9.6)], 2.0)
+    stroke_poly(d, [(2.6, 12.0), (9.0, 12.0)], 2.0)
+    stroke_poly(d, [(3.2, 15.8), (9.0, 14.4)], 2.0)
+    return finish_crisp(img)
+
+
+def honk():
+    img, d = new_big()
+    d.rounded_rectangle((s(2.6), s(9.6), s(6.6), s(14.4)), radius=s(1.2), fill=WHITE)
+    d.polygon([(s(6.2), s(10.0)), (s(13.8), s(4.8)), (s(13.8), s(19.2)), (s(6.2), s(14.0))], fill=WHITE)
+    stroke_poly(d, [(5.6, 14.6), (6.6, 18.8)], 2.1)
+    stroke_arc(d, 14.2, 12, 3.6, -48, 48, 1.9)
+    stroke_arc(d, 14.2, 12, 6.5, -48, 48, 1.9)
+    return finish_crisp(img)
+
+
+def voice():
+    img, d = new_big()
+    d.rounded_rectangle((s(8.6), s(2.8), s(15.4), s(13.4)), radius=s(3.4), fill=WHITE)
+    stroke_arc(d, 12, 10.6, 5.4, 0, 180, 2.0)
+    stroke_poly(d, [(12, 16.0), (12, 20.6)], 2.0)
+    stroke_poly(d, [(8.6, 20.6), (15.4, 20.6)], 2.0)
+    return finish_crisp(img)
 
 
 def main():
-    # Each icon is emitted in both polarities (white + *_black) so the UI can
-    # keep contrast against any car-color theme.
-    # Action-bar glyphs at the larger OUT_AB footprint.
-    save_both(padlock(locked=True,  out=OUT_AB), "locked")
-    save_both(padlock(locked=False, out=OUT_AB), "unlocked")
-    save_both(gear(out=OUT_AB),                  "settings")
-    save_both(fan(on=True,  out=OUT_AB),         "climate_on")
-    save_both(fan(on=False, out=OUT_AB),         "climate_off")
-    # Controls-menu glyphs stay at OUT_MENU.
-    save_both(thermometer(up=True,  out=OUT_MENU), "temp_up")
-    save_both(thermometer(up=False, out=OUT_MENU), "temp_down")
-    save_both(car(front=True,  out=OUT_MENU), "frunk")
-    save_both(car(front=False, out=OUT_MENU), "trunk")
-    save_both(bolt(out=OUT_MENU),    "charge")
-    save_both(refresh(out=OUT_MENU), "refresh")
-    print("Wrote 22 icons (11 white + 11 black) to", os.path.normpath(OUT_DIR))
+    save_both(padlock(locked=True), "locked")
+    save_both(padlock(locked=False), "unlocked")
+    save_both(settings(), "settings")
+    save_both(climate(on=True), "climate_on")
+    save_both(climate(on=False), "climate_off")
+    save_both(thermometer(up=True), "temp_up")
+    save_both(thermometer(up=False), "temp_down")
+    save_both(car_lid(front=True), "frunk")
+    save_both(car_lid(front=False), "trunk")
+    save_both(charge(), "charge")
+    save_both(refresh(), "refresh")
+    save_both(sentry(), "sentry")
+    save_both(defrost(), "defrost")
+    save_both(windows(), "windows")
+    save_both(flash(), "flash")
+    save_both(honk(), "honk")
+    save_both(voice(), "voice")
+    print("Wrote 34 Style A icons (17 white + 17 black, 24x24 px) to", os.path.normpath(OUT_DIR))
 
 
 if __name__ == "__main__":
