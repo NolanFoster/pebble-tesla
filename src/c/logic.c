@@ -491,6 +491,59 @@ void fmt_footer_line(const VehicleState *s, int age_sec, char *out, size_t n) {
   snprintf(out, n, "%s · %s", pwr, age);
 }
 
+static void append_str(char *out, size_t n, size_t *pos, const char *s) {
+  if (!n || *pos >= n - 1) return;
+  int w = snprintf(out + *pos, n - *pos, "%s", s);
+  if (w > 0) {
+    *pos += (size_t)w;
+    if (*pos >= n) *pos = n - 1;
+  }
+}
+
+void fmt_glance_subtitle(const VehicleState *s, char *out, size_t n) {
+  if (!n) return;
+  if (s->battery < 0) {
+    out[0] = '\0';
+    return;
+  }
+  size_t pos = 0;
+  int w = snprintf(out, n, "%d%%", s->battery);
+  if (w > 0) {
+    pos = (size_t)w;
+    if (pos >= n) pos = n - 1;
+  }
+  if (s->range > 0 && pos < n - 1) {
+    w = snprintf(out + pos, n - pos, " · %d %s", s->range, s->dist_km ? "km" : "mi");
+    if (w > 0) {
+      pos += (size_t)w;
+      if (pos >= n) pos = n - 1;
+    }
+  }
+  if      (s->extra_flags & EXTRA_DOOR_OPEN)   append_str(out, n, &pos, " · Door open");
+  else if (s->extra_flags & EXTRA_FRUNK_OPEN)  append_str(out, n, &pos, " · Frunk open");
+  else if (s->extra_flags & EXTRA_TRUNK_OPEN)  append_str(out, n, &pos, " · Trunk open");
+  else if (s->extra_flags & EXTRA_WINDOW_OPEN) append_str(out, n, &pos, " · Window open");
+
+  if (s->charging == CHARGE_CHARGING && pos < n - 1) {
+    if (s->charge_kw > 0) {
+      w = snprintf(out + pos, n - pos, " · Charging %dkW", s->charge_kw);
+      if (w > 0) {
+        pos += (size_t)w;
+        if (pos >= n) pos = n - 1;
+      }
+    } else {
+      append_str(out, n, &pos, " · Charging");
+    }
+  } else if (s->charging == CHARGE_COMPLETE) {
+    append_str(out, n, &pos, " · Charged");
+  }
+
+  append_str(out, n, &pos, s->locked ? " · Locked" : " · Unlocked");
+
+  if (s->extra_flags & EXTRA_DEFROST_ON) append_str(out, n, &pos, " · Defrost");
+  else if (s->climate_on)                append_str(out, n, &pos, " · Climate on");
+}
+
 bool charge_show_status(const VehicleState *s) {
   return s->charging == CHARGE_CHARGING || s->charging == CHARGE_COMPLETE;
 }
